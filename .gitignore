@@ -1,6 +1,40 @@
+# 数据，不上传 / data is never uploaded
 data/
-__pycache__/
-.DS_Store
-.env
+/data[-_]*/
+/data*.bak/
+/*[-_]data/
+/backup*/
+/nbs_data*/
 *.db
+*.db-*
 *.sqlite
+*.sqlite3
+*.sqlite*-*
+*-journal
+*-wal
+*-shm
+*.json.gz
+# 数据换到项目里别的文件夹时，下面这些也不上传 / also when the data is in another folder of this project
+*.lock
+reports/
+catalog_[0-9].json
+blocked.json
+failures.json
+
+# 密钥和本机设置 / secrets and settings of this computer
+.env
+.env.*
+.venv/
+.vscode/
+.idea/
+
+# 日志和临时文件 / logs and temporary files
+*.log
+logs/
+*.tmp
+*.bak
+*.bad
+__pycache__/
+*.pyc
+.DS_Store
+HANDOFF.md

@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<!--
+  NBS 数据采集平台 - 六页管理台
+  NBS Data Platform - Six-Page Management Console
+  零外部依赖、纯离线运行、支持中文/英文实时切换且不丢状态。
+  Zero external dependencies, offline-ready, live zh/en switching preserving state.
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title data-i18n="app.pageTitle">国家统计局数据采集平台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- 整体应用外壳 / Root application shell -->
+  <div class="app-shell" id="app-shell">
+    <!-- 移动端侧边栏遮罩 / Mobile sidebar backdrop -->
+    <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
+    <!-- 左侧六页导航栏 / Left 6-page navigation sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="主导航 / Primary Navigation">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+            <path d="M3 17h7M6.5 13.5v7"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title" data-i18n="app.shortTitle">NBS 数据平台</div>
+          <div class="brand-subtitle" data-i18n="app.subtitle">整表采集管理台</div>
+        </div>
+      </div>
+
+      <!-- 六个路由导航按钮 / Six route navigation buttons -->
+      <nav class="sidebar-nav" id="sidebar-nav" aria-label="页面切换 / Page Switcher">
+        <button type="button" class="nav-item active" data-route="overview" aria-current="page">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12l9-9 9 9"></path>
+            <path d="M9 21V9h6v12"></path>
+          </svg>
+          <span class="nav-label" data-i18n="nav.overview">首页概览</span>
+        </button>
+
+        <button type="button" class="nav-item" data-route="catalog">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7h5l2 2h11v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"></path>
+            <path d="M3 7V5a2 2 0 0 1 2-2h4l2 2"></path>
+          </svg>
+          <span class="nav-label" data-i18n="nav.catalog">数据目录</span>
+        </button>
+
+        <button type="button" class="nav-item" data-route="tasks">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+          </svg>
+          <span class="nav-label" data-i18n="nav.tasks">采集任务</span>
+          <span class="nav-tag" id="nav-task-badge" hidden></span>
+        </button>
+
+        <button type="button" class="nav-item" data-route="raw">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+          </svg>
+          <span class="nav-label" data-i18n="nav.raw">原始数据</span>
+        </button>
+
+        <button type="button" class="nav-item" data-route="schedules">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+            <path d="M16 2v4M8 2v4M3 10h18"></path>
+          </svg>
+          <span class="nav-label" data-i18n="nav.schedules">定时更新</span>
+        </button>
+
+        <button type="button" class="nav-item" data-route="settings">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span class="nav-label" data-i18n="nav.settings">系统设置</span>
+        </button>
+      </nav>
+
+      <!-- 侧边栏底部状态说明 / Sidebar footer status note -->
+      <div class="sidebar-footer">
+        <div class="sidebar-meta" data-i18n="app.localNote">只在本机运行，确认采集后才访问统计局网站</div>
+      </div>
+    </aside>
+
+    <!-- 主内容区域 / Main workspace area -->
+    <div class="main-area">
+      <!-- 顶部固定栏 / Sticky top bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-menu-btn" id="btn-mobile-menu" data-i18n-aria-label="topbar.openMenu" aria-label="展开导航菜单">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M4 6h16M4 12h16M4 18h16"></path>
+            </svg>
+          </button>
+          <div class="topbar-heading">
+            <h1 class="page-title" id="topbar-page-title" data-i18n="overview.title">首页概览</h1>
+            <span class="page-subtitle" id="topbar-page-subtitle" data-i18n="overview.subtitle"></span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span class="status-badge badge-neutral" id="topbar-api-status"></span>
+          <!-- 顶部中英文切换按钮 / Top bar Chinese / English language toggle -->
+          <button type="button" class="lang-toggle-btn" id="btn-lang-toggle" data-lang-toggle="true" data-i18n-aria-label="topbar.langSwitchAria" aria-label="切换语言">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M2 12h20"></path>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span id="lang-toggle-label" data-i18n="topbar.langToggle">中文 / English</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 全局提示横幅 / Global notification banner -->
+      <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+      <!-- 六个独立页面容器 / Six page view containers -->
+      <main class="content-area" id="content-area">
+
+        <!-- 网站限制访问后全部停下，每一页都显示 / everything stopped after the website refused us, shown on every page -->
+        <div class="info-banner banner-stop" id="block-banner" role="alert" hidden>
+          <span class="info-banner-title" data-i18n="block.title"></span>
+          <span class="info-banner-desc" id="block-reason"></span>
+          <span class="info-banner-desc" id="block-waiting"></span>
+          <span class="info-banner-desc" data-i18n="block.help"></span>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-block-resume" data-i18n="block.resume"></button>
+        </div>
+
+        <section class="page-view active" id="page-overview" data-page="overview" aria-labelledby="overview-heading">
+          <div class="section-toolbar">
+            <div class="toolbar-info"><h2 id="overview-heading" class="section-title" data-i18n="overview.sectionTitle"></h2></div>
+            
+          </div>
+          <!-- 没有目录时显示引导，不显示假的 0 / without a catalog show what to do, not a false zero -->
+          <div class="empty-state-card" id="overview-empty-state" hidden>
+            <h3 data-i18n="overview.emptyTitle"></h3><p data-i18n="overview.emptyDesc"></p>
+          </div>
+          <div class="kpi-grid" id="overview-kpi-grid">
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiTotal"></div><div class="kpi-value tabular " id="kpi-total">—</div><div class="kpi-foot" data-i18n="overview.kpiTotalFoot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiCollected"></div><div class="kpi-value tabular " id="kpi-collected">—</div><div class="kpi-foot" data-i18n="overview.kpiCollectedFoot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiComplete"></div><div class="kpi-value tabular text-success" id="kpi-complete">—</div><div class="kpi-foot" data-i18n="overview.kpiCompleteFoot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiCoverage"></div><div class="kpi-value tabular text-primary" id="kpi-coverage">—</div><div class="kpi-foot" id="kpi-coverage-foot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiUnknown"></div><div class="kpi-value tabular text-warning" id="kpi-unknown">—</div><div class="kpi-foot" data-i18n="overview.kpiUnknownFoot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiIncomplete"></div><div class="kpi-value tabular text-danger" id="kpi-incomplete">—</div><div class="kpi-foot" data-i18n="overview.kpiIncompleteFoot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiActive"></div><div class="kpi-value tabular " id="kpi-active">—</div><div class="kpi-foot" id="kpi-active-foot"></div></article>
+            <article class="kpi-card"><div class="kpi-label" data-i18n="overview.kpiErrors"></div><div class="kpi-value tabular text-danger" id="kpi-errors">—</div><div class="kpi-foot" data-i18n="overview.kpiErrorsFoot"></div></article>
+          </div>
+          <div class="two-col-grid" id="overview-detail-grid">
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="overview.splitTitle"></h3></div>
+            <div class="card-body">
+              <div class="stacked-bar" role="img" data-i18n-aria-label="overview.stackedBarAria"><div class="bar-seg seg-complete" id="seg-complete" style="width: 0%"></div><div class="bar-seg seg-incomplete" id="seg-incomplete" style="width: 0%"></div><div class="bar-seg seg-unknown" id="seg-unknown" style="width: 0%"></div><div class="bar-seg seg-pending" id="seg-uncollected" style="width: 0%"></div></div>
+              <ul class="legend-list"><li><span class="legend-dot seg-complete"></span><span data-i18n="complete.complete"></span><strong class="tabular" id="legend-complete">0</strong></li><li><span class="legend-dot seg-incomplete"></span><span data-i18n="complete.incomplete"></span><strong class="tabular" id="legend-incomplete">0</strong></li><li><span class="legend-dot seg-unknown"></span><span data-i18n="complete.unknown"></span><strong class="tabular" id="legend-unknown">0</strong></li><li><span class="legend-dot seg-pending"></span><span data-i18n="overview.legendUncollected"></span><strong class="tabular" id="legend-uncollected">0</strong></li></ul>
+              <div class="table-wrap"><table class="data-table" id="overview-databases"></table></div>
+              <div class="muted-meta" id="overview-orphan" hidden></div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="overview.latestTitle"></h3></div>
+            <div class="card-body">
+              <dl class="meta-dl"><dt data-i18n="overview.latestSavedLabel"></dt><dd class="tabular" id="overview-latest-saved">—</dd></dl>
+              <div id="overview-recent-tasks" class="saved-plans-list"></div>
+              <div class="card-actions"><button type="button" class="btn btn-primary" id="btn-go-catalog" data-nav-target="catalog" data-i18n="overview.actionSelectCatalog"></button><button type="button" class="btn btn-secondary" id="btn-go-tasks" data-nav-target="tasks" data-i18n="overview.actionViewTasks"></button></div>
+            </div>
+          </article>
+          </div>
+        </section>
+
+        <section class="page-view" id="page-catalog" data-page="catalog" aria-labelledby="catalog-heading" hidden>
+          <div class="section-toolbar">
+            <div class="toolbar-info"><h2 id="catalog-heading" class="section-title" data-i18n="catalog.sectionTitle"></h2></div>
+            
+          </div>
+          <div class="info-banner banner-policy"><span class="info-banner-title" data-i18n="catalog.noTrimTitle"></span><span class="info-banner-desc" data-i18n="catalog.noTrimDesc"></span></div>
+          <div class="catalog-layout">
+            <article class="card catalog-tree-card">
+              <div class="card-header catalog-controls-header">
+                <div class="search-wrap">
+                  <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <path d="M21 21l-4.35-4.35"></path>
+                  </svg>
+                  <input type="search" id="catalog-search-input" class="input search-input" data-i18n-placeholder="catalog.searchPlaceholder" placeholder="搜索库名、分类或原始表名…">
+                </div>
+                <div class="btn-group"><button type="button" class="btn btn-sm btn-secondary" id="btn-catalog-select-all" data-i18n="catalog.selectAll"></button><button type="button" class="btn btn-sm btn-secondary" id="btn-catalog-invert" data-i18n="catalog.invert"></button><button type="button" class="btn btn-sm btn-secondary" id="btn-catalog-clear" data-i18n="catalog.clear"></button></div>
+              </div>
+              <div class="selection-summary-bar">
+                <div class="summary-stats">
+                  <span><span data-i18n="catalog.selectedDbCount"></span>: <strong class="tabular" id="catalog-db-count">0</strong></span>
+                  <span><span data-i18n="catalog.rawCheckCount"></span>: <strong class="tabular" id="catalog-raw-count">0</strong></span>
+                  <span><span data-i18n="catalog.dedupCount"></span>: <strong class="tabular text-primary" id="catalog-dedup-count">0</strong></span>
+                </div>
+                <span class="summary-hint" data-i18n="catalog.rawNamePreserveHint"></span>
+              </div>
+              <div class="card-body tree-scroll-body">
+                <div id="catalog-tree-container" class="catalog-tree" data-i18n-aria-label="catalog.treeAria"></div>
+                <div class="empty-inline" id="catalog-no-match" hidden></div>
+              </div>
+            </article>
+            <div class="catalog-side-col">
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="catalog.runConfigTitle"></h3></div>
+            <div class="card-body">
+              <div class="form-field"><label for="catalog-plan-name" class="form-label" data-i18n="catalog.planNameLabel"></label><input type="text" id="catalog-plan-name" class="input" maxlength="100" data-i18n-placeholder="catalog.planNamePlaceholder"></div>
+              <div class="form-field"><span class="form-label" data-i18n="catalog.modeLabel"></span>
+                <div class="radio-row">
+                  <label class="radio-pill"><input type="radio" name="catalog-mode" value="fill" checked><span data-i18n="mode.fill"></span></label>
+                  <label class="radio-pill"><input type="radio" name="catalog-mode" value="refresh"><span data-i18n="mode.refresh"></span></label>
+                </div><div class="muted-meta" data-i18n="catalog.modeHint"></div>
+              </div>
+              <button type="button" class="btn btn-primary btn-block" id="btn-open-preflight" data-i18n="catalog.openPreflightBtn"></button>
+              <button type="button" class="btn btn-secondary btn-block" id="btn-update-plan" hidden></button>
+              <button type="button" class="btn btn-secondary btn-block" id="btn-save-plan" data-i18n="catalog.savePlan"></button>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="catalog.savedPlansTitle"></h3></div>
+            <div class="card-body">
+              <div id="saved-plans-list" class="saved-plans-list"></div>
+            </div>
+          </article>
+            </div>
+          </div>
+        </section>
+
+        <section class="page-view" id="page-tasks" data-page="tasks" aria-labelledby="tasks-heading" hidden>
+          <div class="section-toolbar">
+            <div class="toolbar-info"><h2 id="tasks-heading" class="section-title" data-i18n="tasks.sectionTitle"></h2></div>
+            <div class="toolbar-actions"><label class="switch-label"><span data-i18n="tasks.chooseTask"></span> <select id="task-select" class="select"></select></label></div>
+          </div>
+          <div class="task-id-banner">
+            <div class="task-banner-main"><span class="task-banner-label" data-i18n="tasks.activeTaskId"></span><code class="task-id-code tabular" id="task-id-display">—</code><span class="status-badge badge-neutral" id="task-status-badge"></span></div>
+            <div class="task-banner-meta"><span id="task-plan-meta"></span></div>
+          </div>
+          <div class="info-banner" id="task-reason" hidden><span class="info-banner-title" data-i18n="tasks.reason"></span><span class="info-banner-desc" id="task-reason-text"></span></div>
+          <div class="status-counts-grid"><div class="mini-stat"><span data-i18n="tableStatus.waiting"></span><strong class="tabular " id="stat-waiting">0</strong></div><div class="mini-stat"><span data-i18n="tableStatus.running"></span><strong class="tabular text-primary" id="stat-running">0</strong></div><div class="mini-stat"><span data-i18n="tableStatus.done"></span><strong class="tabular text-success" id="stat-done">0</strong></div><div class="mini-stat"><span data-i18n="tableStatus.reused"></span><strong class="tabular " id="stat-reused">0</strong></div><div class="mini-stat"><span data-i18n="tableStatus.failed"></span><strong class="tabular text-danger" id="stat-failed">0</strong></div><div class="mini-stat"><span data-i18n="tableStatus.stopped"></span><strong class="tabular text-warning" id="stat-stopped">0</strong></div></div>
+          <div class="muted-meta" id="task-sum"></div>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="tasks.progressTitle"></h3><span class="tabular progress-percent" id="task-progress-percent">0%</span></div>
+            <div class="card-body">
+              <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="task-progress-bar"><div class="progress-fill" id="task-progress-fill" style="width: 0%"></div></div>
+              <div class="task-controls-row"><button type="button" class="btn btn-secondary" id="btn-task-pause" disabled data-i18n="tasks.btnPause"></button><button type="button" class="btn btn-primary" id="btn-task-resume" disabled data-i18n="tasks.btnResume"></button><button type="button" class="btn btn-danger" id="btn-task-stop" disabled data-i18n="tasks.btnStop"></button><button type="button" class="btn btn-secondary" id="btn-task-retry" disabled data-i18n="tasks.btnRetryFailed"></button></div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="tasks.tablesTitle"></h3><label class="switch-label"><input type="checkbox" id="task-only-failed"><span data-i18n="tasks.onlyFailed"></span></label></div>
+            <div class="card-body">
+              <div class="table-wrap task-tables"><table class="data-table" id="task-tables"></table></div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="tasks.logTitle"></h3><span class="muted-meta" id="task-log-count"></span></div>
+            <div class="card-body">
+              <div class="muted-meta" data-i18n="common.originalText"></div>
+              <div class="log-panel" id="task-log-panel" role="log"></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="page-view" id="page-raw" data-page="raw" aria-labelledby="raw-heading" hidden>
+          <div class="section-toolbar">
+            <div class="toolbar-info"><h2 id="raw-heading" class="section-title" data-i18n="raw.sectionTitle"></h2></div>
+            
+          </div>
+          <div class="info-banner "><span class="info-banner-title" data-i18n="raw.localOnlyTitle"></span><span class="info-banner-desc" data-i18n="raw.localOnlyDesc"></span></div>
+          <div class="empty-state-card" id="raw-empty" hidden><p data-i18n="raw.empty"></p></div>
+          <div id="raw-content">
+          <p class="modal-warning-note" id="refused-loading" role="status" hidden></p>
+          <article class="card" id="refused-card" aria-labelledby="refused-title" hidden>
+            <div class="card-header"><h3 class="card-title" id="refused-title" data-i18n="refused.title"></h3></div>
+            <div class="card-body">
+              <p id="refused-about"></p>
+              <p><strong id="refused-counts"></strong></p>
+              <p id="refused-not-known" class="muted-meta"></p>
+              <details><summary id="refused-periods-title"></summary><p id="refused-periods" data-raw-source="true"></p></details>
+              <details><summary id="refused-indicators-title"></summary><p id="refused-indicators" data-raw-source="true"></p></details>
+              <details><summary id="refused-areas-title"></summary><p id="refused-areas" data-raw-source="true"></p></details>
+              <div class="task-controls-row"><label class="switch-label"><span data-i18n="refused.show"></span> <select id="refused-kind" class="select"></select></label></div>
+              <div class="table-wrap task-tables"><table class="data-table" id="refused-table"></table></div>
+              <div class="pagination-bar">
+                <span class="muted-meta" id="refused-page"></span>
+                <div class="btn-group"><button type="button" class="btn btn-sm btn-secondary" id="btn-refused-prev" data-i18n="raw.prevPage"></button><button type="button" class="btn btn-sm btn-secondary" id="btn-refused-next" data-i18n="raw.nextPage"></button></div>
+              </div>
+              <p class="modal-warning-note" id="refused-problem" hidden></p>
+              <button type="button" class="btn btn-secondary" id="btn-refused-accept" data-i18n="refused.accept"></button>
+              <div class="modal-warning-note" id="refused-confirm" role="alertdialog" aria-labelledby="refused-confirm-text" hidden>
+                <p id="refused-confirm-text"></p>
+                <div class="btn-group"><button type="button" class="btn btn-secondary" id="btn-refused-cancel" data-i18n="refused.cancel"></button><button type="button" class="btn btn-primary" id="btn-refused-confirm" data-i18n="refused.confirm"></button></div>
+              </div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header raw-controls-grid">
+              <div class="form-field"><label for="raw-table-search" class="form-label" data-i18n="raw.searchLabel"></label><input type="search" id="raw-table-search" class="input" data-i18n-placeholder="raw.searchPlaceholder"></div>
+              <div class="form-field"><label for="raw-table-select" class="form-label" data-i18n="raw.tableLabel"></label><select id="raw-table-select" class="select" data-raw-source="true"></select></div>
+              <div class="form-field"><label for="raw-version-select" class="form-label" data-i18n="raw.versionLabel"></label><select id="raw-version-select" class="select"></select></div>
+              <div class="form-field"><label for="raw-view-select" class="form-label" data-i18n="raw.viewLabel"></label><select id="raw-view-select" class="select"><option value="grid" data-i18n="raw.viewGrid"></option><option value="rows" data-i18n="raw.viewRows"></option></select></div>
+              <div class="form-field"><label for="raw-area-select" class="form-label" data-i18n="raw.areaLabel"></label><select id="raw-area-select" class="select"></select><div id="raw-area-chosen" class="btn-group" data-raw-source="true"></div></div>
+              <div class="form-field"><label for="raw-from-select" class="form-label" data-i18n="raw.fromLabel"></label><select id="raw-from-select" class="select"></select></div>
+              <div class="form-field"><label for="raw-to-select" class="form-label" data-i18n="raw.toLabel"></label><select id="raw-to-select" class="select"></select></div>
+              <div class="form-field"><label for="raw-indicator-select" class="form-label" data-i18n="raw.indicatorLabel"></label><select id="raw-indicator-select" class="select"></select></div>
+              <div class="form-field"><label for="raw-filter-input" class="form-label" data-i18n="raw.keywordLabel"></label><input type="search" id="raw-filter-input" class="input" data-i18n-placeholder="raw.keywordPlaceholder"></div>
+              <div class="form-field"><span class="form-label">&nbsp;</span><button type="button" class="btn btn-secondary" id="btn-raw-clear" data-i18n="raw.clearFilters"></button></div>
+            </div>
+            <div class="card-body">
+              <div class="raw-meta-grid">
+                <div><span class="meta-k" data-i18n="raw.metaTableName"></span><strong class="meta-v" id="raw-meta-name" data-raw-source="true">—</strong></div>
+                <div><span class="meta-k" data-i18n="raw.metaSource"></span><strong class="meta-v" id="raw-meta-source" data-raw-source="true">—</strong></div>
+                <div><span class="meta-k" data-i18n="raw.metaSavedAt"></span><strong class="meta-v tabular" id="raw-meta-saved-at">—</strong></div>
+                <div><span class="meta-k" data-i18n="raw.metaComplete"></span><strong class="meta-v" id="raw-meta-complete">—</strong></div>
+                <div><span class="meta-k" data-i18n="raw.metaNotOffered"></span><strong class="meta-v tabular" id="raw-meta-not-offered">—</strong></div>
+              </div>
+              <div class="table-wrap"><table class="data-table" id="raw-data-table"></table></div>
+              <div class="pagination-bar">
+                <span class="muted-meta" id="raw-pagination-info"></span>
+                <div class="btn-group"><button type="button" class="btn btn-sm btn-secondary" id="btn-raw-prev" data-i18n="raw.prevPage"></button><button type="button" class="btn btn-sm btn-secondary" id="btn-raw-next" data-i18n="raw.nextPage"></button></div>
+              </div>
+              <div class="muted-meta" data-i18n="raw.cellHint"></div>
+              <div class="annotation-box"><div class="annotation-title" data-i18n="raw.reasonsTitle"></div><ul id="raw-reasons" class="annotation-text"></ul></div>
+              <div class="annotation-box"><div class="annotation-title" data-i18n="raw.annotationsTitle"></div><div id="raw-notes" class="annotation-text" data-raw-source="true"></div></div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="raw.compareTitle"></h3></div>
+            <div class="card-body">
+              <div class="task-controls-row" id="compare-controls"><label class="switch-label"><span data-i18n="raw.compareWith"></span> <select id="compare-select" class="select"></select></label><button type="button" class="btn btn-secondary" id="btn-compare" data-i18n="raw.compareBtn"></button></div>
+              <div id="compare-result"></div>
+            </div>
+          </article>
+          </div>
+        </section>
+
+        <section class="page-view" id="page-schedules" data-page="schedules" aria-labelledby="schedules-heading" hidden>
+          <div class="section-toolbar">
+            <div class="toolbar-info"><h2 id="schedules-heading" class="section-title" data-i18n="schedules.sectionTitle"></h2></div>
+            
+          </div>
+          <div class="info-banner "><span class="info-banner-title" data-i18n="schedules.runningTitle"></span><span class="info-banner-desc" data-i18n="schedules.runningDesc"></span></div>
+          <div class="two-col-grid">
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="schedules.listTitle"></h3></div>
+            <div class="card-body">
+              <div id="schedules-list" class="saved-plans-list"></div>
+            </div>
+          </article>
+            <article class="card">
+              <div class="card-header"><h3 class="card-title" id="schedule-form-title"></h3><span class="status-badge badge-warning" data-i18n="common.unsavedDraft" id="schedules-dirty-badge" hidden></span></div>
+              <div class="card-body form-stack">
+              <div class="form-field"><label for="sched-name" class="form-label" data-i18n="schedules.nameLabel"></label><input type="text" id="sched-name" class="input" maxlength="100"></div>
+              <div class="form-field"><label for="sched-plan" class="form-label" data-i18n="schedules.planLabel"></label><select id="sched-plan" class="select"></select></div>
+              <div class="form-field"><label for="sched-frequency" class="form-label" data-i18n="schedules.frequency"></label><select id="sched-frequency" class="select"><option value="weekly" data-i18n="schedules.weekly"></option><option value="monthly" data-i18n="schedules.monthly"></option></select></div>
+              <div class="form-field"><label for="sched-weekday" class="form-label" data-i18n="schedules.dayOfWeek"></label><select id="sched-weekday" class="select"><option value="0" data-i18n="weekdays.0"></option><option value="1" data-i18n="weekdays.1"></option><option value="2" data-i18n="weekdays.2"></option><option value="3" data-i18n="weekdays.3"></option><option value="4" data-i18n="weekdays.4"></option><option value="5" data-i18n="weekdays.5"></option><option value="6" data-i18n="weekdays.6"></option></select></div>
+              <div class="form-field"><label for="sched-monthday" class="form-label" data-i18n="schedules.dayOfMonth"></label><input type="number" id="sched-monthday" class="input" min="1" max="31"></div>
+              <div class="form-field"><label for="sched-time" class="form-label" data-i18n="schedules.runTime"></label><input type="time" id="sched-time" class="input"></div>
+              <div class="form-field"><label for="sched-mode" class="form-label" data-i18n="schedules.modeLabel"></label><select id="sched-mode" class="select"><option value="refresh" data-i18n="schedules.modeRefresh"></option><option value="fill" data-i18n="schedules.modeFill"></option></select><div class="muted-meta" id="sched-mode-note"></div></div>
+                <label class="switch-label"><input type="checkbox" id="sched-enabled"><span data-i18n="schedules.enabled"></span></label>
+                <div class="action-bar"><button type="button" class="btn btn-primary" id="btn-save-schedule" data-i18n="schedules.saveBtn"></button><button type="button" class="btn btn-secondary" id="btn-cancel-schedule" hidden data-i18n="common.cancel"></button></div>
+              </div>
+            </article>
+          </div>
+          <div class="two-col-grid">
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="schedules.diffTitle"></h3></div>
+            <div class="card-body">
+              <div class="muted-meta" data-i18n="schedules.diffDesc"></div>
+              <div id="schedules-diff-list"></div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="schedules.historyTitle"></h3></div>
+            <div class="card-body">
+              <div id="schedules-catalogs"></div>
+            </div>
+          </article>
+          </div>
+        </section>
+
+        <section class="page-view" id="page-settings" data-page="settings" aria-labelledby="settings-heading" hidden>
+          <div class="section-toolbar">
+            <div class="toolbar-info"><h2 id="settings-heading" class="section-title" data-i18n="settings.sectionTitle"></h2></div>
+            
+          </div>
+          <div class="danger-rule-card"><div class="rule-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="M12 8v4M12 16h.01"></path>
+              </svg>
+            </div>
+            <div><h3 class="rule-title" data-i18n="settings.stopRuleTitle"></h3><p class="rule-desc" data-i18n="settings.stopRuleDesc"></p></div>
+          </div>
+          <article class="card">
+            <div class="card-header"><h3 class="card-title" data-i18n="settings.formTitle"></h3><span class="status-badge badge-warning" data-i18n="common.unsavedDraft" id="settings-dirty-badge" hidden></span></div>
+            <div class="card-body">
+              <div class="settings-form-grid">
+              <div class="form-field"><label for="setting-language" class="form-label" data-i18n="settings.languageLabel"></label><select id="setting-language" class="select"><option value="zh" data-i18n="settings.langZh"></option><option value="en" data-i18n="settings.langEn"></option></select></div>
+              <div class="form-field"><label for="setting-default-mode" class="form-label" data-i18n="settings.defaultModeLabel"></label><select id="setting-default-mode" class="select"><option value="fill" data-i18n="mode.fill"></option><option value="refresh" data-i18n="mode.refresh"></option></select><div class="muted-meta" data-i18n="settings.defaultModeHint"></div></div>
+              <div class="form-field"><label for="setting-storage-path" class="form-label" data-i18n="settings.storagePathLabel"></label><input type="text" id="setting-storage-path" class="input"><div class="muted-meta" id="setting-folder"></div></div>
+              <div class="form-field"><label for="setting-interval-min" class="form-label" data-i18n="settings.intervalMinLabel"></label><input type="number" id="setting-interval-min" class="input" min="2" max="600" step="0.5"></div>
+              <div class="form-field"><label for="setting-interval-max" class="form-label" data-i18n="settings.intervalMaxLabel"></label><input type="number" id="setting-interval-max" class="input" min="2" max="600" step="0.5"></div>
+              <div class="form-field"><label for="setting-retries" class="form-label" data-i18n="settings.retriesLabel"></label><input type="number" id="setting-retries" class="input" min="0" max="10" step="1"></div>
+              <div class="form-field"><span class="form-label" data-i18n="settings.logToFileLabel"></span><label class="switch-label"><input type="checkbox" id="setting-log-to-file"><span data-i18n="settings.logToFileHint"></span></label></div>
+              <div class="form-field"><label for="setting-log-level" class="form-label" data-i18n="settings.logLevelLabel"></label><select id="setting-log-level" class="select"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select><div class="muted-meta" data-i18n="settings.logLevelHint"></div></div>
+              <div class="form-field"><label for="setting-stop-codes" class="form-label" data-i18n="settings.stopCodesLabel"></label><input type="text" id="setting-stop-codes" class="input input-readonly" value="401, 403, 429" readonly aria-readonly="true"></div>
+              </div>
+              <div class="action-bar"><button type="button" class="btn btn-primary" id="btn-save-settings" data-i18n="settings.saveBtn"></button><button type="button" class="btn btn-secondary" id="btn-reset-settings" data-i18n="settings.resetBtn"></button></div>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 采集前确认窗口 / the window before a task starts -->
+  <div class="modal-backdrop" id="preflight-modal" role="dialog" aria-modal="true" aria-labelledby="preflight-modal-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header"><h2 id="preflight-modal-title" class="modal-title"></h2>
+        <button type="button" class="icon-btn" id="btn-preflight-close" data-i18n-aria-label="preflight.closeAria" aria-label="关闭弹窗">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-lead" data-i18n="preflight.desc"></p>
+        <div class="modal-warning-note" id="pf-retry-note" hidden></div>
+        <dl class="preflight-grid">
+          <div class="preflight-item"><dt data-i18n="preflight.planName"></dt><dd id="pf-plan-name">—</dd></div>
+          <div class="preflight-item"><dt data-i18n="preflight.mode"></dt><dd id="pf-mode-label">—</dd></div>
+          <div class="preflight-item"><dt data-i18n="preflight.dbCount"></dt><dd class="tabular" id="pf-db-count">0</dd></div>
+          <div class="preflight-item"><dt data-i18n="preflight.tableCount"></dt><dd class="tabular text-primary" id="pf-table-count">0</dd></div>
+        </dl>
+        <div class="preflight-split">
+          <div class="split-box box-reusable"><span data-i18n="preflight.reusable"></span><strong class="tabular" id="pf-reusable-count">0</strong></div>
+          <div class="split-box box-network"><span data-i18n="preflight.needsNetwork"></span><strong class="tabular" id="pf-network-count">0</strong></div>
+          <div class="split-box box-unknown"><span data-i18n="preflight.unknown"></span><strong class="tabular" id="pf-unknown-count">0</strong></div>
+        </div>
+        <div class="sum-check-note" id="pf-sum-check"></div>
+        <div class="modal-warning-note" id="pf-unknown-note" data-i18n="preflight.unknownNote" hidden></div>
+        <details><summary id="pf-list-title"></summary><ul id="pf-table-list" class="pf-table-list"></ul></details>
+        <label class="switch-label modal-warning-note" id="pf-refresh-row" hidden><input type="checkbox" id="pf-refresh-confirm"><span id="pf-refresh-text"></span></label>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-secondary" id="btn-preflight-cancel" data-i18n="preflight.cancel"></button><button type="button" class="btn btn-primary" id="btn-preflight-confirm"></button></div>
+    </div>
+  </div>
+
+  <!-- 脚本按依赖顺序加载 / Load scripts in dependency order -->
+  <script src="i18n.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
