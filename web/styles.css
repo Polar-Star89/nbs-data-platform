@@ -328,6 +328,12 @@ html, body {
   flex-direction: column;
   gap: 8px;
   max-width: 360px;
+  pointer-events: none;
+}
+
+/* 弹窗打开时往上移，不盖住弹窗的按钮 / above the buttons of the window while it is open */
+body:has(#preflight-modal:not([hidden])) .toast-region {
+  bottom: 100px;
 }
 
 .toast {
@@ -471,10 +477,22 @@ html, body {
 .info-banner-title {
   font-weight: 700;
   color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .info-banner-desc {
   color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 窄屏下按钮与文字换行，避免截断 / wrap banner buttons and text on narrow screens to avoid clipping */
+.banner-stop .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.35;
 }
 
 /* 按钮与表单控件 / Buttons and form controls */
@@ -1300,6 +1318,10 @@ html, body {
 .modal-dialog {
   width: 100%;
   max-width: 560px;
+  /* 不超出屏幕：标题和按钮一直看得见，中间内容自己滚动 / never higher than the window: only the middle part scrolls */
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-surface);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
@@ -1322,7 +1344,13 @@ html, body {
   font-weight: 700;
 }
 
+.modal-header, .modal-footer, .modal-body > * {
+  flex-shrink: 0;
+}
+
 .modal-body {
+  min-height: 0;
+  overflow-y: auto;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
@@ -1412,6 +1440,14 @@ html, body {
   gap: 10px;
   background: var(--bg-subtle);
 }
+
+/* 按钮左边的说明，窄的时候自己换行，不挤按钮 / the text left of the buttons wraps when it is narrow, the buttons keep their size */
+.modal-hint {
+  flex: 1;
+  align-self: center;
+  font-size: 12px;
+}
+.modal-footer .btn { flex-shrink: 0; }
 
 /* 响应式断点 / Responsive breakpoints */
 @media (max-width: 1120px) {

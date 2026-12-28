@@ -149,6 +149,20 @@ class TestWebShellA09(unittest.TestCase):
         self.assertIn("nbs_active_task_id", self.app_js)
         self.assertIn("preflightSubmitting", self.app_js)
 
+    def test_low_window_keeps_the_buttons(self) -> None:
+        """窗口再矮，弹窗也不能超出屏幕：中间滚动，标题和按钮不动 / In a low window only the middle part scrolls, title and buttons stay."""
+        def rule(selector: str) -> str:
+            return re.search(rf"^{re.escape(selector)} \{{(.*?)\}}", self.styles_css, flags=re.DOTALL | re.MULTILINE).group(1)
+
+        self.assertRegex(rule(".modal-dialog"), r"max-height:\s*100%")
+        self.assertRegex(rule(".modal-dialog"), r"flex-direction:\s*column")
+        self.assertRegex(rule(".modal-body"), r"overflow-y:\s*auto")
+        self.assertRegex(rule(".modal-body"), r"min-height:\s*0")
+        self.assertRegex(rule(".modal-header, .modal-footer, .modal-body > *"), r"flex-shrink:\s*0")
+        # 角上的提示不能盖住弹窗的按钮，也不能挡住点击 / the messages in the corner must not cover the buttons or take the click
+        self.assertRegex(rule(".toast-region"), r"pointer-events:\s*none")
+        self.assertRegex(rule("body:has(#preflight-modal:not([hidden])) .toast-region"), r"bottom:\s*100px")
+
     def test_safety_rule_and_no_trim_inputs(self) -> None:
         """需明确包含不可关闭的 401/403/429 规则，且目录页不含裁剪输入框 / Safety & no-trim checks."""
         self.assertIn("401, 403, 429", self.index_html)

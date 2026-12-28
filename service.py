@@ -5,6 +5,7 @@ so the same choice always gives the same tables. Nothing here waits for the webs
 """
 import contextlib
 import functools
+import sqlite3
 import threading
 import uuid
 from collections import Counter
@@ -12,6 +13,7 @@ from collections import Counter
 import catalog
 import completeness
 import index
+import lock
 import original
 import replacing
 import storage
@@ -282,18 +284,70 @@ def submit(preview_id, confirm_refresh=False, source="web"):
                     preview["used"] = True
     except tasks.TaskError as e:
         raise ServiceError(e.code, "tables", str(e))
-    worker.wake()
+    worker.go_on()
     return task_id
 
 
 # ---- 任务 / tasks ----
+
+def recover_stale():
+    """
+    If tasks.db still says a task is running although no program holds tasks.lock, mark it interrupted.
+    Ignore write errors when the disk is full so reading pages never fails with 507.
+    tasks.db 还写着“运行中”，但其实没有程序拿着锁时，把它改回中断状态。磁盘写满写不进去时也不报错，免得网页打不开。
+    """
+    if lock.is_running():
+        return
+    with contextlib.suppress(OSError, sqlite3.Error):
+        if tasks.running_ids():
+            tasks.recover()
+
+
+def truthful_task(task, full=None):
+    """
+    When tasks.db could not be updated after a program exited (still says running, but no lock is held),
+    never report it as running on the web page; report the real stop status and reason.
+    程序已经退出但没能改掉 tasks.db 里的“运行中”（没有程序拿着锁）时，网页上不能再显示“运行中”，要显示真实停下原因。
+    """
+    if task is None or lock.is_running():
+        return task
+    if task["status"] != tasks.RUNNING and all(t["status"] != tasks.RUNNING for t in task["tables"]):
+        return task
+    tables = [{**t, "status": tasks.WAITING if t["status"] == tasks.RUNNING else t["status"]} for t in task["tables"]]
+    updated = {**task, "tables": tables}
+    if task["status"] == tasks.RUNNING:
+        is_full = (not storage.writable()) if full is None else full
+        reason = storage.DISK_FULL if is_full else "the program ended unexpectedly"
+        updated.update(status=tasks.INTERRUPTED, reason=task["reason"] or reason)
+    return {**updated, **tasks.count_tables(updated)}
+
+
+def list_tasks(limit=20):
+    """
+    The newest tasks, without their tables, never showing a dead task as running
+    最新的几个任务，不含每张表的情况；已经退出的任务不会显示成正在运行。
+    """
+    recover_stale()
+    with tasks.open_tasks() as conn:
+        ids = [row["id"] for row in conn.execute("SELECT id FROM tasks ORDER BY id DESC LIMIT ?", (limit,))]
+    full = None
+    found = []
+    for i in ids:
+        task = tasks.get_task(i)
+        if task and task["status"] == tasks.RUNNING and full is None and not lock.is_running():
+            full = not storage.writable()
+        task = truthful_task(task, full)
+        found.append({k: x for k, x in task.items() if k != "tables"})
+    return found
+
 
 def get_task(task_id):
     """
     One task with the number of tables in each status
     一个任务，带上每种状态各有几张表。
     """
-    task = tasks.get_task(task_id)
+    recover_stale()
+    task = truthful_task(tasks.get_task(task_id))
     if task is None:
         raise ServiceError("UNKNOWN_TASK", "task_id", f"There is no task {task_id}")
     # 每种状态各有几张表，加起来等于总数。任务停止后，没轮到的表算 stopped
@@ -332,7 +386,10 @@ def control(task_id, action, names=None):
             raise ServiceError("UNKNOWN_ACTION", "action", f"There is no action {action}")
     except tasks.TaskError as e:
         raise ServiceError(e.code, "tables" if e.code == "NOT_FAILED" else "task_id", str(e))
-    worker.wake()
+    if action in ("continue", "retry"):
+        worker.go_on()
+    else:       # 暂停和停止不解除磁盘写满的停下 / pause and stop do not end the stop because of a full disk
+        worker.wake()
     return get_task(task_id)
 
 
@@ -341,8 +398,48 @@ def show_block():
     Why the queue has stopped, and how many tasks wait. None if it has not.
     队列为什么停下，有几个任务在等。没有停下时返回 None。
     """
+    # 请求中断时先清理残留的“运行中”，避免网页同时显示全部停下和运行中
+    # recover any stale running task first so the page never shows both stopped and running
+    recover_stale()
     block = read_block()
     return block and {**block, "waiting": tasks.count_queue()}
+
+
+def show_disk():
+    """
+    When fetching stopped because the disk was full, and in which task. None if it did not.
+    因为磁盘写满停下的时间和任务，没有就返回 None。只记在内存里，因为这时什么都写不进文件。
+    """
+    # 另一个程序已经在终端接着做了，只有在真的拿着锁时才算还在跑 / RUNNING counts only while the lock is held
+    if worker.disk is not None:
+        return None if worker.newer_run() in (tasks.RUNNING, tasks.FINISHED) else worker.disk
+    # 别的程序因磁盘写满退出且没能改掉 tasks.db、此刻磁盘仍写不满时，也要显示停下
+    # if another program exited with a full disk leaving RUNNING in tasks.db while still full, report the disk stop
+    if not lock.is_running():
+        ids = []
+        with contextlib.suppress(OSError, sqlite3.Error):
+            ids = tasks.running_ids()
+        if ids and not storage.writable():
+            worker.last_log, worker.disk = None, {"time": tasks.now(), "task_id": ids[0]}
+            worker.newer_run()
+            return worker.disk
+    return None
+
+
+def resume_disk(since):
+    """
+    The user has made free space and says go on, also when no task is left that could be continued. since: the time that was shown.
+    用户腾出空间后明确说继续，没有任务可以点“继续”时也能用。since 是页面上显示的停下时间。
+    """
+    disk = show_disk()
+    if disk is None or since != disk["time"]:
+        return {"resumed": False}
+    storage.try_to_write()      # 还满着就报错，仍然停着 / an error if it is still full, everything still waits
+    tasks.recover()
+    if disk["task_id"]:
+        tasks.put_back(disk["task_id"])
+    worker.go_on()
+    return {"resumed": True}
 
 
 def resume(since):
@@ -353,8 +450,9 @@ def resume(since):
     try:
         resumed = tasks.resume_queue(since)
     except NotWritable as e:        # 写不进去就还是停着 / it cannot be written, so everything is still stopped
-        raise ServiceError("NOT_WRITABLE", "time", str(e))
-    worker.wake()
+        raise ServiceError("NOT_WRITABLE", "time", str(e)) from e
+    if resumed:
+        worker.go_on()
     return {"resumed": resumed}
 
 
@@ -362,13 +460,17 @@ class Worker:
     """
     One background thread that runs the waiting tasks one after another.
     After the website has refused us, all tasks wait until the user says go on.
+    After the disk was full, they also wait until the user goes on or starts a task, here or in the terminal.
     一个后台线程，按顺序运行排队的任务，一次一个。网站限制访问后，所有任务都等着，直到用户明确说继续。
+    磁盘写满后也都等着，直到用户点继续、重试或新建任务，或者在终端里做完一个任务。
     """
     def __init__(self, before_task=lambda: None):
         self.before_task = before_task      # 每个任务开始前要做的事 / what to do before every task
         self.event = threading.Event()
         self.thread = None
         self.closing = False
+        self.disk = None        # 磁盘写满时停下的时间和任务 / when it stopped because the disk was full, and in which task
+        self.last_log = None    # 停下时最新一行日志的编号 / the number of the newest log line at that time
 
     def start(self):
         """
@@ -386,15 +488,58 @@ class Worker:
         """
         self.event.set()
 
+    def go_on(self):
+        """
+        The user wants to fetch, so also go on after the disk was full. A stop because of the website stays.
+        用户要采集：磁盘写满后的停下也到此为止。网站限制访问的停下不受影响。
+        """
+        self.disk = None
+        self.wake()
+
+    def newer_run(self):
+        """
+        Another program has run a task after we stopped because of the disk: the status of this task. Otherwise None.
+        因为磁盘写满停下以后，别的程序又运行过任务：返回那个任务的状态，没有就是 None。
+        """
+        if self.disk is None:
+            return None
+        try:
+            number, status = tasks.newest_run()
+        except (OSError, sqlite3.Error):        # 读不出来，不知道，仍然停着 / nobody knows, so everything still waits
+            return None
+        if self.last_log is None:
+            self.last_log = number
+        if number <= self.last_log:
+            return None
+        # 只有真的有程序拿着锁在跑时，RUNNING 才算数；没有锁说明那个程序已经退出
+        # RUNNING counts only while a program holds the lock; otherwise that program has exited
+        if status == tasks.RUNNING and not lock.is_running():
+            return tasks.INTERRUPTED
+        return status
+
+    def held(self):
+        """
+        Does everything wait because the disk was full? Only a task that was finished in the terminal shows that all is well again.
+        是不是因为磁盘写满而全部等着？在终端里真正做完了一个任务，才说明已经好了。
+        """
+        recover_stale()
+        if self.newer_run() == tasks.FINISHED:
+            self.disk = None
+        return self.disk is not None
+
     def close(self):
         """
         Pause the running task and end the thread. The task can go on after the next start.
         暂停正在运行的任务并结束线程，下次启动后可以继续。
         """
         self.closing = True
-        for task_id in tasks.running_in_queue():
-            with contextlib.suppress(tasks.TaskError):      # 刚好做完了 / it has just finished
-                tasks.ask_to(task_id, tasks.PAUSED)
+        if self.disk:       # 没有任务在运行了。能写就补记原因，写不进去的话，下次启动时会改成中断 / nothing is running. If this cannot be saved, the next start does it
+            with contextlib.suppress(OSError, sqlite3.Error):
+                tasks.recover()
+        else:
+            for task_id in tasks.running_in_queue():
+                with contextlib.suppress(tasks.TaskError):      # 刚好做完了 / it has just finished
+                    tasks.ask_to(task_id, tasks.PAUSED)
         self.wake()
         if self.thread:
             self.thread.join()
@@ -420,8 +565,10 @@ class Worker:
         shown = None
         while not self.closing:
             self.event.clear()
+            task_id = None
             try:
-                task_id = None if read_block() else tasks.next_in_queue()
+                recover_stale()
+                task_id = None if read_block() or self.held() else tasks.next_in_queue()
                 if task_id is not None:
                     self.prepare(task_id)
                     tasks.run_task(task_id, queued=True)
@@ -432,10 +579,14 @@ class Worker:
             except tasks.TaskPaused:    # 这个任务已离开队伍，看下一个 / this task has left the line, look at the next one
                 continue
             except Exception as e:      # 原因已写进任务。等一会儿再试，不空转；同样的错误只显示一次 / the reason is in the task. Wait before the next try
-                if isinstance(e, (NotWritable, storage.HistoryNotSaved)):      # 任务留在队伍里，写明为什么没有开始 / the task keeps its place and says why it does not start
+                full = storage.disk_is_full(e)
+                if full:        # 都停下，等用户腾出空间再点继续 / everything waits until the user has made free space and goes on
+                    self.last_log, self.disk = None, {"time": tasks.now(), "task_id": task_id}
+                    self.newer_run()        # 记下现在最新的一行日志 / remember the newest log line of this moment
+                elif isinstance(e, (NotWritable, storage.HistoryNotSaved)):      # 任务留在队伍里，写明为什么没有开始 / the task keeps its place and says why it does not start
                     tasks.change("tasks", {"reason": str(e)}, "id = ? AND status = ?", task_id, tasks.WAITING)
                 if str(e) != shown:
-                    print(f"Task stopped: {type(e).__name__}: {e}")
+                    print("Task stopped:", storage.DISK_FULL if full else f"{type(e).__name__}: {e}")
                 shown = str(e)
             self.event.wait(5)
 

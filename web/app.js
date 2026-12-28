@@ -142,7 +142,7 @@
     overview: null,
     tree: null, tables: new Map(), selected: new Set(), expanded: new Set(), search: "",
     planName: "", loadedPlan: null, mode: "fill", modeTouched: false, plans: [],
-    block: null, preflight: null, preflightChoice: null, preflightSubmitting: false, refreshConfirmed: false,
+    block: null, disk: null, preflight: null, preflightChoice: null, preflightSubmitting: false, refreshConfirmed: false,
     taskId: savedTask > 0 ? savedTask : null, task: null, tasks: [], logs: [], onlyFailed: false,
     saved: null, tableSearch: "", tableKey: null, versions: [], version: null, view: "grid", filter: { ...NO_FILTER }, typing: false, page: 1,
     preview: null, grid: null, compareWith: null, changes: null,
@@ -375,6 +375,7 @@
     if (!data) return;
     Object.assign(state, { preflight: data, preflightChoice: choice, preflightSubmitting: false, refreshConfirmed: false });
     renderPreflight();
+    $("pf-body").scrollTop = 0; // 每次都从最上面看起 / always start at the top
     $("btn-preflight-cancel").focus();
   }
 
@@ -418,6 +419,7 @@
     $("pf-refresh-row").hidden = !again;
     $("pf-refresh-confirm").checked = state.refreshConfirmed;
     text("pf-refresh-text", t("preflight.confirmRefresh", d));
+    $("pf-confirm-hint").hidden = !again || state.refreshConfirmed;
     $("btn-preflight-confirm").disabled = state.preflightSubmitting || (again && !state.refreshConfirmed);
     text("btn-preflight-confirm", t(state.preflightSubmitting ? "preflight.submitting" : "preflight.confirm"));
   }
@@ -526,7 +528,8 @@
     // 任务在这些状态时才能操作 / possible only with these statuses
     const can = (...list) => Boolean(task) && list.includes(task.status);
     $("btn-task-pause").disabled = !can("waiting", "running");
-    $("btn-task-resume").disabled = !can("paused", "interrupted");
+    // 磁盘写满后，排队的任务也要用户点继续 / after the disk was full, a waiting task also needs this button
+    $("btn-task-resume").disabled = !can("paused", "interrupted") && !(state.disk && can("waiting"));
     $("btn-task-stop").disabled = !can("waiting", "running", "paused", "interrupted");
     $("btn-task-retry").disabled = !can("waiting", "paused", "interrupted", "finished") || !counts.failed;
     renderTaskTables();
@@ -585,29 +588,51 @@
 
   // 网站限制访问后全部采集都停下，只有点“继续采集”才恢复 / after the website refused us everything waits for this button
   async function loadBlock() {
-    state.block = await api.block();
+    [state.block, state.disk] = await Promise.all([api.block(), api.disk()]);
     renderBlock();
   }
 
-  // 显示为什么全部停下 / show why everything stopped
+  // 显示为什么全部停下；同时存在两种停下时，清楚区分两个按钮的作用
+  // show why everything stopped; when both stops exist, clearly distinguish the two buttons
   function renderBlock() {
+    const both = Boolean(state.block && state.disk);
+    $("disk-banner").hidden = !state.disk;
+    if (state.disk) {
+      text("disk-reason", t("disk.reason", { time: when(state.disk.time) }));
+      text("disk-help", t(both ? "disk.helpBoth" : "disk.help"));
+      text("btn-disk-resume", t(both ? "disk.resumeOnly" : "block.resume"));
+    }
     const b = state.block;
     $("block-banner").hidden = !b;
     if (!b) return;
     text("block-reason", t(`block.${b.kind}`, { status: b.status, time: when(b.time) }));
     text("block-waiting", t("block.waiting", { count: b.waiting }));
+    text("block-help", t(both ? "block.helpBoth" : "block.help"));
+    text("btn-block-resume", t(both ? "block.resumeBoth" : "block.resume"));
   }
 
-  // 用户明确说可以继续 / the user says go on
-  async function resumeAll() {
-    const node = $("btn-block-resume");
-    if (!state.block || node.disabled) return;
+  // 用户明确说可以继续；只解除一处时按真实结果提示，不可误报已恢复采集
+  // the user says go on; show a truthful toast if another stop still holds
+  const resumeAll = () => goOn("btn-block-resume", state.block, api.resume);
+  const resumeDisk = () => goOn("btn-disk-resume", state.disk, api.resumeDisk);
+
+  async function goOn(name, stop, ask) {
+    const node = $(name);
+    if (!stop || node.disabled) return;
+    const hadBoth = Boolean(state.block && state.disk);
     node.disabled = true; // 连点几次只算一次 / several clicks count once
-    const answer = await attempt(() => api.resume(state.block.time));
+    const answer = await attempt(() => ask(stop.time));
     node.disabled = false;
-    if (answer && answer.resumed) toast(t("block.toast"), "success");
     await attempt(loadBlock);
     await attempt(loadTasks);
+    if (!answer || !answer.resumed) return;
+    if (name === "btn-disk-resume") {
+      toast(t(state.block ? "disk.resumedOnlyToast" : "block.toast"), state.block ? "warning" : "success");
+    } else if (state.disk) {
+      toast(t("block.resumedOnlyToast"), "warning");
+    } else if (!state.block) {
+      toast(t(hadBoth ? "block.toastBoth" : "block.toast"), "success");
+    }
   }
 
   // 每 2 秒看一次有没有停下。不在任务页、也没有任务在运行时，不读取任务
@@ -658,6 +683,9 @@
     state.rawLoading = true; // 第一次打开这一页时也要算正在读取 / also when this page is opened for the first time
     try {
       await showVersions();
+    } catch (error) {
+      if (key === state.tableKey && !state.preview) state.viewProblem = error; // 写在表格的位置，提示消失后还看得到 / stays at the place of the table
+      throw error;
     } finally {
       // 没有可用版本或出错时，也不能一直显示“读取中” / also stop saying "loading" after an error or without a good version
       if (state.rawLoading && key === state.tableKey) {
@@ -670,7 +698,7 @@
   // 换表或换版本：先清掉旧内容，读完才能筛选，免得用旧表的选项筛选新表
   // another table or version: clear the old content first, so nobody filters the new table with the choices of the old one
   function clearTable(changes) {
-    Object.assign(state, { typing: false, page: 1, changes: null, compareWith: null, preview: null, grid: null, filter: { ...NO_FILTER }, rawLoading: true, refused: null, accepting: false }, changes);
+    Object.assign(state, { typing: false, page: 1, changes: null, compareWith: null, preview: null, grid: null, filter: { ...NO_FILTER }, rawLoading: true, refused: null, accepting: false, viewProblem: null }, changes);
     renderView();
     renderRefused();
   }
@@ -732,7 +760,7 @@
     const preview = await api.preview(key, { ...choice, areas: areas.length ? areas : null, periods, page: view === "rows" ? state.page : 1, page_size: view === "rows" ? 50 : 1 });
     const grid = view === "grid" ? await api.grid(key, { ...choice, area: areas[0] || null, periods }) : null;
     if (mine !== viewNumber) return;
-    Object.assign(state, { preview, grid, rawLoading: false });
+    Object.assign(state, { preview, grid, rawLoading: false, viewProblem: null });
     renderView();
   }
 
@@ -918,9 +946,16 @@
     return el("td", { class: "tabular", "data-raw-source": "true" }, value);
   }
 
+  // 表格是空的时候写明原因：还在读、版本打不开，或者没有符合条件的 / why the table is empty: still loading, the version cannot be opened, or nothing matches
+  function emptyText() {
+    if (state.rawLoading) return t("common.loading");
+    if (state.viewProblem) return t("raw.cannotOpen", { reason: errorText(state.viewProblem) });
+    return t("raw.noRows");
+  }
+
   // 画出表格和页码 / draw the table and the page number
   function renderTableRows(heads, rows, pages, info) {
-    fill("raw-data-table", el("thead", {}, el("tr", {}, heads)), el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colSpan: heads.length, class: "muted-meta" }, t(state.rawLoading ? "common.loading" : "raw.noRows")))));
+    fill("raw-data-table", el("thead", {}, el("tr", {}, heads)), el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colSpan: heads.length, class: "muted-meta" }, emptyText()))));
     text("raw-pagination-info", [t("raw.pageInfo", { page: pages ? state.page : 0, pages }), ...info].join(" · "));
     $("btn-raw-prev").disabled = state.page <= 1;
     $("btn-raw-next").disabled = state.page >= pages;
@@ -1199,6 +1234,7 @@
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.preflight && !state.preflightSubmitting) closePreflight(true); });
 
     click("btn-block-resume", resumeAll);
+    click("btn-disk-resume", resumeDisk);
     change("task-select", (value) => { chooseTask(Number(value)); document.activeElement.blur(); attempt(loadTasks); });
     on("task-only-failed", "change", (e) => { state.onlyFailed = e.target.checked; renderTaskTables(); });
     click("btn-task-pause", () => control("pause", "tasks.toastPaused", "warning"));

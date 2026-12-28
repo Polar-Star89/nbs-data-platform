@@ -52,6 +52,9 @@
     controlTask: (taskId, action) => post(`/api/tasks/${taskId}/${action}`),
     // 网站限制访问后为什么停下，没有停下时是 null / why everything stopped after the website refused us, null if it did not
     block: () => get("/api/block"),
+    // 磁盘写满后什么时候停下的，没有时是 null / when everything stopped because the disk was full, or null
+    disk: () => get("/api/disk"),
+    resumeDisk: (time) => post("/api/disk/resume", { time }),
     resume: (time) => post("/api/block/resume", { time }),
     savedTables: () => get("/api/tables"),
     versions: (key) => get(`/api/tables/${id(key)}/versions`),

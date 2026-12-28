@@ -4,26 +4,33 @@ Test the shared backend and the local web server. No request is sent to the webs
 Run: python -m unittest
 """
 import contextlib
+import errno
 import http.client
 import io
 import json
+import os
 import shutil
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import catalog
 import index
 import lock
 import main
+import pages
 import server
 import service
 import storage
 import tasks
 from client import Blocked
 from service import FILL, REFRESH, ServiceError
-from tasks import DONE, FAILED, FINISHED, PAUSED, STOPPED, WAITING
+from tasks import DONE, FAILED, FINISHED, INTERRUPTED, PAUSED, STOPPED, WAITING
 from test_catalog import FakeCatalog, folder, leaf
 from test_fetcher import forget, ok, reply, save_catalog
 from test_storage import INDICATORS, values
@@ -483,6 +490,394 @@ class TestBlocked(FakeService):
         self.assertEqual((self.asked, service.show_block()["kind"]), ([], "DAMAGED"))
         service.resume(service.show_block()["time"])
         self.wait_for(task_id, FINISHED)
+
+    def test_killed_during_request_not_both_stopped_and_running(self):
+        # 请求过程中强制结束程序：网页显示采集已全部停下时，不能同时还把任务显示成运行中
+        # force-killed while waiting for a request: when everything is shown as stopped, the task must not also say running
+        first = service.submit(service.make_preview({"tables": ["3:t1", "3:t2"]})["preview_id"])
+        second = self.submit("3:t3")
+        code = f"""
+import os, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+from pathlib import Path
+from unittest.mock import patch
+import config, storage, tasks, test_service
+storage.DATA, config.HOME = Path({str(storage.DATA)!r}), Path({str(lock.config.HOME)!r})
+def die(*args, **kwargs):
+    os._exit(9)
+with patch("client.requests.request", side_effect=die), patch("progress.time.sleep"):
+    tasks.run_task({first})
+"""
+        done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=Path(__file__).resolve().parent)
+        self.assertEqual(done.returncode, 9, done.stderr)
+        # 刚结束时 tasks.db 还留着 running，但已没有程序拿着锁 / right after kill tasks.db still has running, though no lock is held
+        self.assertEqual(tasks.get_task(first)["status"], tasks.RUNNING)
+        block = service.show_block()
+        self.assertIsNotNone(block)
+        self.assertEqual(block["kind"], "UNFINISHED")
+        self.assertEqual(service.get_task(first)["status"], INTERRUPTED)
+        self.assertEqual(service.get_task(first)["counts"]["running"], 0)
+        self.assertEqual(pages.overview()["running_tasks"], 0)
+        # 队列保持停下，只有用户点继续才接着跑 / the queue stays stopped until the user says go on
+        service.worker.start()
+        self.rest()
+        self.assertEqual((self.asked, service.get_task(second)["status"]), ([], WAITING))
+        self.assertTrue(service.resume(block["time"])["resumed"])
+        self.assertEqual((self.wait_for(first, FINISHED)["good"], self.wait_for(second, FINISHED)["good"]), (2, 1))
+
+
+class FullConnection(sqlite3.Connection):
+    """
+    Like SQLite on a full disk: reading works, nothing can be changed
+    和磁盘写满时的 SQLite 一样：能读，什么都改不了。
+    """
+    def refuse(self, sql):
+        if sql.split()[0] in ("INSERT", "UPDATE", "DELETE", "ALTER"):
+            error = sqlite3.OperationalError("unable to open database file")
+            error.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+            raise error
+
+    def execute(self, sql, *args):
+        self.refuse(sql)
+        return super().execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        self.refuse(sql)
+        return super().executemany(sql, *args)
+
+
+@contextlib.contextmanager
+def full_disk():
+    """
+    Nothing can be written any more, neither files nor databases. Files and records that are there can be read.
+    文件和数据库都写不进去了，原来的都还能读。
+    """
+    connect, error = sqlite3.connect, OSError(errno.ENOSPC, "No space left on device")
+    with patch.object(sqlite3, "connect", lambda *args, **more: connect(*args, **{"factory": FullConnection, **more})), \
+            patch.object(os, "fsync", side_effect=error), patch.object(storage, "write_file", side_effect=error), patch.object(storage.tempfile, "TemporaryFile", side_effect=error):
+        yield
+
+
+class TestFullDisk(FakeService):
+    """
+    The disk is full while a task runs. The page must tell the truth although nothing can be saved, and nothing starts again by itself.
+    抓取时磁盘写满：什么都存不下时，页面也要说实话；腾出空间后不自己恢复，点“继续”就接着做。
+    """
+    def setUp(self):
+        super().setUp()
+        self.disk = contextlib.ExitStack()
+        self.addCleanup(self.disk.close)
+
+    def submit(self, *keys):
+        return service.submit(service.make_preview({"tables": list(keys)})["preview_id"])
+
+    def fill_at(self, number, status=None):
+        """
+        The disk gets full while the website answers request number. status: this answer is a refusal
+        网站回答第几个请求时磁盘刚好写满。status：这次回答是拒绝访问。
+        """
+        def answer(*args, **more):
+            result = self.table_answer(*args, **more)
+            if len(self.asked) == number:
+                self.disk.enter_context(full_disk())
+                return reply({}, status) if status else result
+            return result
+        self.request.side_effect = answer
+
+    def wait_until(self, condition):
+        for _ in range(1000):
+            if condition():
+                return
+            threading.Event().wait(0.01)
+        self.fail("it did not happen")
+
+    def test_running_task(self):
+        first, second = self.submit("3:t1", "3:t2"), self.submit("3:t3")
+        self.fill_at(3)     # t1 已存好，正在抓 t2 / t1 is saved, t2 is on its way
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.assertEqual(service.show_disk()["task_id"], first)
+        task = service.get_task(first)
+        self.assertEqual((task["status"], task["reason"]), (INTERRUPTED, storage.DISK_FULL))
+        self.assertEqual((task["counts"]["running"], task["counts"]["waiting"], task["counts"]["done"]), (0, 1, 1))
+        self.assertEqual((tasks.list_tasks()[1]["status"], pages.overview()["running_tasks"]), (INTERRUPTED, 0))
+        # 还满着：不能继续，错误要说清楚是磁盘 / still full: it cannot go on, and the error is about the disk
+        with self.assertRaises(sqlite3.OperationalError) as e:
+            service.control(first, "continue")
+        self.assertTrue(storage.disk_is_full(e.exception))
+        self.assertIsNotNone(service.show_disk())
+        # 腾出空间：什么都不自己开始，排队的也不 / free space again: nothing starts by itself, also not the task that waits
+        self.disk.close()
+        asked = len(self.asked)
+        service.worker.wake()
+        threading.Event().wait(0.3)
+        self.assertEqual((len(self.asked), service.get_task(first)["status"], service.get_task(second)["status"]), (asked, INTERRUPTED, WAITING))
+        # 不用先点暂停，直接继续；存好的 t1 不再抓 / go on at once, without "pause". t1 is not fetched again
+        self.assertIn(service.control(first, "continue")["status"], (WAITING, tasks.RUNNING))      # 后台可能马上就开始了 / the worker may have started it already
+        self.assertIsNone(service.show_disk())
+        self.assertEqual((self.wait_for(first, FINISHED)["good"], self.wait_for(second, FINISHED)["good"]), (2, 1))
+        self.assertNotIn("t1", self.asked[asked:])
+        self.assertEqual(tasks.unsaved, {})
+
+    def test_only_the_user_ends_it(self):
+        # 停止或暂停任务、队伍空了，都不解除；之后到点的计划也等着。没有任务可以继续时，提示条上的按钮能解除
+        # stopping or pausing a task does not end it, also when nothing waits. A schedule that comes later waits too. The button of the message ends it
+        first, second = self.submit("3:t1"), self.submit("3:t2")
+        self.fill_at(1)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        time = service.show_disk()["time"]
+        self.assertRaises(OSError, service.resume_disk, time)       # 还满着，解除不了 / still full, so it stays
+        self.disk.close()
+        self.assertEqual(service.control(second, "pause")["status"], PAUSED)
+        self.assertEqual(service.control(first, "stop")["status"], STOPPED)
+        third = tasks.create_task(service.resolve({"tables": ["3:t3"]}), source="schedule", queued=True)
+        service.worker.wake()
+        threading.Event().wait(0.3)
+        self.assertEqual((service.show_disk()["time"], len(self.asked), tasks.get_task(third)["status"]), (time, 1, WAITING))
+        self.assertEqual(service.resume_disk("another time"), {"resumed": False})
+        self.assertIsNotNone(service.show_disk())
+        self.assertEqual(service.resume_disk(time), {"resumed": True})
+        self.assertIsNone(service.show_disk())
+        self.assertEqual(self.wait_for(third, FINISHED)["good"], 1)
+        # 用户停止和暂停的任务不会被带着继续 / the tasks that the user has stopped or paused stay like that
+        self.assertEqual((tasks.get_task(first)["status"], tasks.get_task(second)["status"]), (STOPPED, PAUSED))
+
+    def test_button_puts_the_task_back(self):
+        first = self.submit("3:t1", "3:t2")
+        self.fill_at(3)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.disk.close()
+        self.assertTrue(service.resume_disk(service.show_disk()["time"])["resumed"])
+        self.assertEqual(self.wait_for(first, FINISHED)["good"], 2)
+
+    def test_decided_only_once(self):
+        # SQLite 只说“打不开文件”，第一次试写时是满的，马上又有空间了：任务写着磁盘满，就必须停下
+        # SQLite only says "unable to open". The first test finds a full disk, a moment later there is space: the task says "full", so everything must stop
+        first, second = self.submit("3:t1"), self.submit("3:t2")
+        error = sqlite3.OperationalError("unable to open database file")
+        error.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+        real, tries = storage.tempfile.TemporaryFile, []
+
+        def try_file(**more):
+            tries.append(1)
+            if len(tries) == 1:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(**more)
+        with patch.object(tasks, "get_doc", side_effect=error), patch.object(storage.tempfile, "TemporaryFile", try_file):
+            service.worker.start()
+            self.wait_for(first, INTERRUPTED)
+            self.wait_until(service.show_disk)
+        service.worker.wake()
+        threading.Event().wait(0.3)
+        self.assertEqual((tasks.get_task(first)["reason"], len(tries)), (storage.DISK_FULL, 1))
+        self.assertEqual((tasks.get_task(second)["status"], self.asked), (WAITING, []))
+
+    @contextlib.contextmanager
+    def another_program(self):
+        """
+        What runs in here does not know what this program remembers, like a command in the terminal
+        在这里面运行的，不知道本程序记住了什么，和终端里的命令一样。
+        """
+        self.mine = tasks.unsaved
+        with patch.object(tasks, "unsaved", {}):
+            yield
+
+    def test_go_on_in_the_terminal(self):
+        # 写满停下后，在终端用 main.py --continue 接着做：网页要显示真实状态，做完后不再停着 / the user goes on in the terminal: the page shows the truth, and afterwards nothing is held any more
+        first = self.submit("3:t1", "3:t2")
+        self.fill_at(3)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.disk.close()
+        seen = []
+
+        def look(*args, **more):
+            with patch.object(tasks, "unsaved", self.mine):
+                seen.append((service.get_task(first)["status"], pages.overview()["running_tasks"], service.show_disk()))
+            return self.table_answer(*args, **more)
+        self.request.side_effect = look
+        with self.another_program():
+            tasks.recover()
+            tasks.run_task(first)
+        self.assertEqual(seen, [(tasks.RUNNING, 1, None)] * 2)
+        self.assertEqual((service.get_task(first)["status"], service.show_disk()), (FINISHED, None))
+        # 之后到点的计划照常运行，不用再点什么 / a schedule that comes later runs, nothing has to be clicked
+        second = tasks.create_task(service.resolve({"tables": ["3:t3"]}), source="schedule", queued=True)
+        service.worker.wake()
+        self.assertEqual(self.wait_for(second, FINISHED)["good"], 1)
+
+    def test_full_again_in_the_terminal(self):
+        # 在终端继续后又写满：仍然停着，排队的任务不自己开始 / the disk gets full again in the terminal: everything still waits
+        first, second = self.submit("3:t1", "3:t2"), self.submit("3:t3")
+        self.fill_at(1)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.disk.close()
+        self.fill_at(3)
+        with self.another_program():
+            tasks.recover()
+            self.assertRaises((OSError, sqlite3.Error, lock.NotWritable), tasks.run_task, first)
+        self.disk.close()
+        asked = len(self.asked)
+        service.worker.wake()
+        threading.Event().wait(0.5)
+        self.assertIsNotNone(service.show_disk())
+        self.assertEqual((len(self.asked), tasks.get_task(first)["status"], tasks.get_task(second)["status"]), (asked, INTERRUPTED, WAITING))
+
+    def test_full_again_in_the_terminal_while_still_full(self):
+        # 终端里任务再次因磁盘写满退出、磁盘此刻仍写不满：网页不能还显示“运行中”，要显示真实停下原因和磁盘停下提示
+        # terminal exits due to full disk again while still full: never show running, show the real stop reason and disk stop
+        first, second = self.submit("3:t1", "3:t2"), self.submit("3:t3")
+        self.fill_at(1)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.disk.close()
+        self.fill_at(3)
+        with self.another_program():
+            tasks.recover()
+            self.assertRaises((OSError, sqlite3.Error, lock.NotWritable), tasks.run_task, first)
+        # 磁盘仍处于写满状态时立刻检查网页读取接口 / inspect web-facing state immediately while the disk is still full
+        self.assertIsNotNone(service.show_disk())
+        task = service.get_task(first)
+        self.assertEqual((task["status"], task["reason"], task["counts"]["running"]), (INTERRUPTED, storage.DISK_FULL, 0))
+        self.assertEqual(pages.overview()["running_tasks"], 0)
+        # 后台线程唤醒后也不能把 task_id 丢掉或自己运行排队任务 / waking the worker must keep task_id and hold queued tasks
+        asked = len(self.asked)
+        service.worker.wake()
+        threading.Event().wait(0.3)
+        self.assertEqual(service.show_disk()["task_id"], first)
+        self.assertEqual((len(self.asked), service.get_task(second)["status"]), (asked, WAITING))
+        # 腾出空间并点提示条继续后，全部接着做完 / after freeing space and resuming via banner, both tasks finish
+        self.disk.close()
+        self.request.side_effect = self.table_answer
+        self.assertTrue(service.resume_disk(service.show_disk()["time"])["resumed"])
+        self.assertEqual((self.wait_for(first, FINISHED)["good"], self.wait_for(second, FINISHED)["good"]), (2, 1))
+
+    def test_old_result_is_not_used(self):
+        # 网页记着“已停止”没能存下，别的程序后来又接着运行、被强行结束：以后来的为准 / this program remembers an end, then another one runs the task and is killed: the old end is not true any more
+        task_id = self.submit("3:t1", "3:t2")
+        self.fill_at(1)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.disk.close()
+        with self.another_program():
+            tasks.recover()
+            with patch.object(tasks.Run, "check", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                tasks.run_task(task_id)
+        tasks.change("tasks", {"status": tasks.RUNNING, "reason": None}, "id = ?", task_id)
+        self.assertEqual(tasks.get_task(task_id)["status"], tasks.RUNNING)
+        tasks.recover()
+        self.assertEqual((tasks.get_task(task_id)["reason"], tasks.unsaved), ("the program ended unexpectedly", {}))
+
+    def test_refusal_is_kept(self):
+        # 写满的同时网站拒绝访问：腾出空间后仍然全部停下，点任务的继续也不发请求
+        # the website refuses at the same moment: after there is space again everything is still stopped, "continue" of the task sends nothing
+        task_id = self.submit("3:t1")
+        self.fill_at(1, 403)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.assertEqual((service.show_block()["kind"], service.show_block()["status"]), ("RESTRICTED", 403))
+        self.assertIn("Status Code: 403", service.get_task(task_id)["reason"])
+        self.assertRaises(sqlite3.OperationalError, service.resume, service.show_block()["time"])
+        self.assertEqual(service.show_block()["status"], 403)
+        self.disk.close()
+        self.request.side_effect = self.table_answer
+        self.assertEqual(service.control(task_id, "continue")["status"], WAITING)
+        threading.Event().wait(0.3)
+        self.assertEqual((len(self.asked), service.show_block()["status"]), (1, 403))
+        # 只有用户明确说可以，才接着抓 / only the user can end it
+        self.assertTrue(service.resume(service.show_block()["time"])["resumed"])
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 1)
+
+    def test_resume_ends_both(self):
+        # 只点“继续采集”就够了：任务回到队伍里 / "continue collecting" is enough, the task goes back into the line
+        task_id = self.submit("3:t1")
+        self.fill_at(1, 403)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.disk.close()
+        self.request.side_effect = self.table_answer
+        self.assertTrue(service.resume(service.show_block()["time"])["resumed"])
+        self.assertIsNone(service.show_disk())
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 1)
+
+    def test_task_cannot_start(self):
+        # 排队的任务还没开始磁盘就满了：不发请求，后台线程不能因此退出 / the disk is full before the task starts: nothing is sent and the worker stays alive
+        task_id = self.submit("3:t1")
+        self.disk.enter_context(full_disk())
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        self.assertTrue(service.worker.thread.is_alive())
+        self.disk.close()
+        service.worker.wake()
+        threading.Event().wait(0.3)
+        self.assertEqual((self.asked, service.get_task(task_id)["status"]), ([], WAITING))
+        service.control(task_id, "continue")
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 1)
+
+    def test_stopped_when_the_disk_got_full(self):
+        # 用户点了停止，任务停下时结果写不进去：还是“已停止”，腾出空间后也不能变成中断再接着抓
+        # the user has stopped the task and this cannot be saved: it stays stopped, also after there is space again
+        task_id = self.submit("3:t1", "3:t3")
+
+        def check(run):
+            self.disk.enter_context(full_disk())
+            raise tasks.TaskPaused(STOPPED)
+        with patch.object(tasks.Run, "check", check):
+            service.worker.start()
+            self.wait_until(service.show_disk)
+        self.assertEqual(service.get_task(task_id)["status"], STOPPED)
+        self.disk.close()
+        self.wrong("WRONG_STATUS", service.control, task_id, "continue")
+        self.assertEqual((tasks.get_task(task_id)["status"], tasks.unsaved, self.asked), (STOPPED, {}, []))
+
+    def test_close(self):
+        # 写满时关掉服务：不报错，下次启动后写成中断 / closing the server while the disk is full: no error, after the next start it is interrupted
+        task_id = self.submit("3:t1")
+        self.fill_at(1)
+        service.worker.start()
+        self.wait_until(service.show_disk)
+        service.worker.close()
+        self.disk.close()
+        tasks.unsaved.clear()       # 程序重启后不记得了 / a new program does not remember it
+        tasks.recover()
+        self.assertEqual(tasks.get_task(task_id)["status"], INTERRUPTED)
+
+    def test_other_errors_are_no_full_disk(self):
+        # 没有权限、文件被占用都不是磁盘满，按原来的办法处理 / no permission or a locked file is no full disk
+        for error in (PermissionError(errno.EACCES, "x"), sqlite3.OperationalError("database is locked"), ValueError("x"), lock.NotWritable(PermissionError())):
+            self.assertFalse(storage.disk_is_full(error))
+        # 两个错误互为起因时也要能结束 / two errors that are the cause of each other must not run forever
+        first, second = ValueError("x"), OSError("y")
+        first.__cause__, second.__cause__ = second, first
+        self.assertFalse(storage.disk_is_full(first))
+        locked = sqlite3.OperationalError("unable to open database file")
+        locked.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+        self.assertFalse(storage.disk_is_full(locked))      # 试写成功，说明不是磁盘满 / a test file can be written, so it is something else
+
+
+class TestStartWithFullDisk(FakeService):
+    def start(self):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), patch.object(server.sys, "argv", ["server.py", "--port", "0"]):
+            return server.main(), said.getvalue()
+
+    def test_unfinished_task(self):
+        # 写着正在运行的任务要改成中断，但写不进去：说清原因后退出，不出现 Python 报错，文件不变
+        # a task says "running" and this cannot be corrected: say why and end, no traceback, no file is changed
+        task_id = tasks.create_task(service.resolve({"tables": ["3:t1"]}), queued=True)
+        tasks.change("tasks", {"status": tasks.RUNNING}, "id = ?", task_id)
+        before = {p: p.read_bytes() for p in storage.DATA.rglob("*") if p.is_file()}
+        with full_disk():
+            code, said = self.start()
+        self.assertEqual(code, 1)
+        self.assertRegex(said, "The disk is full")
+        self.assertRegex(said, "磁盘空间不足")
+        self.assertNotIn("Traceback", said)
+        self.assertEqual({p: p.read_bytes() for p in storage.DATA.rglob("*") if p.is_file()}, before)
+        self.assertEqual(self.asked, [])
 
 
 class TestServer(FakeService):

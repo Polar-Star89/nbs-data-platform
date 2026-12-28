@@ -8,6 +8,7 @@ An answer is {"data": ...} or {"error": {"code", "field", "message"}}.
 import argparse
 import json
 import re
+import sqlite3
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -77,7 +78,9 @@ ROUTES = {
     ("POST", "/api/preflight"): lambda body: service.make_preview(
         body.get("selection"), body.get("mode", service.FILL), get(body, "name", str), get(body, "retry", int)),
     ("GET", "/api/overview"): lambda body: pages.overview(),
-    ("GET", "/api/tasks"): lambda body: tasks.list_tasks(number(body.get("limit", 20), "limit")),
+    # 网页任务列表走 service.list_tasks，避免把已退出程序留下的 running 当成仍在运行
+    # use service.list_tasks so stale running rows from exited processes are never shown as running
+    ("GET", "/api/tasks"): lambda body: service.list_tasks(number(body.get("limit", 20), "limit")),
     ("POST", "/api/tasks"): lambda body: {"task_id": service.submit(get(body, "preview_id", str), body.get("confirm_refresh", False))},
     ("GET", "/api/tasks/([0-9]{1,15})"): lambda body, n: service.get_task(int(n)),
     ("GET", "/api/tasks/([0-9]{1,15})/logs"):
@@ -86,6 +89,9 @@ ROUTES = {
     # 网站限制访问后停下的原因；只有用户点继续才解除 / why everything stopped, only the user can end it
     ("GET", "/api/block"): lambda body: service.show_block(),
     ("POST", "/api/block/resume"): lambda body: service.resume(body.get("time")),
+    # 磁盘写满后停下的时间 / when everything stopped because the disk was full
+    ("GET", "/api/disk"): lambda body: service.show_disk(),
+    ("POST", "/api/disk/resume"): lambda body: service.resume_disk(body.get("time")),
     ("GET", "/api/tables"): lambda body: pages.saved_tables(),
     ("GET", "/api/tables/([^/]+)/versions"): lambda body, key: service.list_versions(key, pages.find_table(key)),
     # 内容变少、没有换上的新版本，和用户明确接受它 / a new version that was not used because it has less, and accepting it
@@ -200,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass        # 网页已经关了 / the page was closed
         except Exception as e:
+            if storage.disk_is_full(e):     # 不管是哪一步写不进去，都说清楚是磁盘 / whatever could not be written, the reason is the disk
+                return self.error(507, "DISK_FULL", None, storage.DISK_FULL)
             # 各个模块的错误都有 code 和 field，其他的是程序错误 / our own errors have a code and a field, others are bugs
             code = getattr(e, "code", None)
             if isinstance(code, str):
@@ -247,7 +255,17 @@ def main():
     except (OSError, OverflowError) as e:
         print("Cannot start:", e)
         return 1
-    tasks.recover()
+    try:
+        tasks.recover()
+    except (OSError, sqlite3.Error) as e:
+        if not storage.disk_is_full(e):
+            raise
+        # 没做完的任务改不了状态，这时打开网页会显示错的情况，所以先不启动；什么文件都没有改 / the page would show a wrong status, so do not start. No file was changed
+        server.server_close()
+        print("Cannot start: The disk is full. Make free space first, then start again. The saved data is not damaged, and unfinished tasks can be continued after that. "
+              "Do not delete anything in the data folder.")
+        print("无法启动：磁盘空间不足。请先腾出空间，再重新启动。已保存的数据没有损坏，没做完的任务启动后可以继续。不要删除 data 文件夹里的文件。")
+        return 1
     try:
         storage.remember_all()      # 旧程序没有记下有哪些版本，现在补上 / older programs did not write down which versions there are, so do it now
     except storage.HistoryNotSaved as e:        # 网页照样能看，任务会等着并写明原因 / the page can be used, the tasks wait and say why

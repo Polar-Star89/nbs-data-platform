@@ -123,6 +123,40 @@ def change(table, values, where, *args):
         conn.execute(f"UPDATE {table} SET {names} WHERE {where}", (*values.values(), *args))
 
 
+# 没能写进 tasks.db 的任务结果，(数据文件夹, 任务编号) -> (结果, 最后一行日志的编号)。文件里还写着正在运行，其实已经停了
+# results of tasks that could not be written into tasks.db, with the number of the last log line. The file still says "running", but the task has ended
+unsaved = {}
+
+
+def last_log(conn, task_id):
+    """
+    The number of the last log line of a task. If it has grown, another program has gone on with the task, so what we remember is not true any more.
+    任务最后一行日志的编号。变大了，说明别的程序接着运行过这个任务，本程序记住的结果就作废。
+    """
+    return conn.execute("SELECT MAX(id) FROM task_logs WHERE task_id = ?", (task_id,)).fetchone()[0]
+
+
+def newest_run():
+    """
+    The number of the newest log line of all tasks, and the status of its task
+    所有任务里最新一行日志的编号，和那个任务的状态。
+    """
+    with open_tasks() as conn:
+        row = conn.execute("SELECT l.id, t.status FROM task_logs l JOIN tasks t ON t.id = l.task_id ORDER BY l.id DESC LIMIT 1").fetchone()
+    return tuple(row) if row else (0, None)
+
+
+def reason_of(error):
+    """
+    Why a task has ended. A refusal of the website comes first, then a full disk, whatever error came after it.
+    任务为什么停下。先看是不是网站限制访问，再看是不是磁盘写满，不被后面连带出现的错误盖住。
+    """
+    for e in storage.causes(error):
+        if isinstance(e, Blocked):
+            return f"{type(e).__name__}: {e}"
+    return storage.DISK_FULL if storage.disk_is_full(error) else f"{type(error).__name__}: {error}"
+
+
 def recover():
     """
     Tasks that say "running" although no program runs them were interrupted, for example by a power cut.
@@ -132,15 +166,36 @@ def recover():
         mark_interrupted()
 
 
+def running_ids():
+    """
+    The ids of tasks that still say "running" in tasks.db (or have a "running" table).
+    tasks.db 里还写着“运行中”的任务编号，包含只有表还写着“运行中”的任务。
+    """
+    if not (storage.DATA / "tasks.db").exists():
+        return []
+    with open_tasks() as conn:
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE status = ? UNION SELECT task_id FROM task_tables WHERE status = ?",
+            (RUNNING, RUNNING),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
 def mark_interrupted():
     """
     Only call this inside only_one()
     只能在 only_one() 里面用。
     """
     with open_tasks() as conn:
+        # 先补记上次没写进去的结果，例如磁盘写满时 / first the results that could not be written before, for example because the disk was full
+        for (folder, task_id), (end, number) in unsaved.items():
+            if folder == str(storage.DATA) and last_log(conn, task_id) == number:
+                conn.execute("UPDATE tasks SET status = ?, reason = ?, finished_at = ?, wanted = NULL WHERE id = ? AND status = ?",
+                             (end["status"], end["reason"], end.get("finished_at"), task_id, RUNNING))
         conn.execute("UPDATE task_tables SET status = ? WHERE status = ?", (WAITING, RUNNING))
         conn.execute("UPDATE tasks SET status = ?, reason = ? WHERE status = ?",
                      (INTERRUPTED, "the program ended unexpectedly", RUNNING))
+    unsaved.clear()
 
 
 def check_not_active(conn, keys, but=None):
@@ -205,7 +260,11 @@ def get_task(task_id):
         if task is None:
             return None
         rows = conn.execute("SELECT * FROM task_tables WHERE task_id = ? ORDER BY position", (task_id,)).fetchall()
+        end, number = unsaved.get((str(storage.DATA), task_id), (None, None))
+        true = end and task["status"] == RUNNING and last_log(conn, task_id) == number
     task = {**task, "tables": [dict(row) for row in rows]}
+    if true:        # 已经停了，只是没能写进文件 / it has ended, only the file does not say so
+        task.update(end, tables=[{**t, "status": WAITING if t["status"] == RUNNING else t["status"]} for t in task["tables"]])
     return {**task, **count_tables(task)}
 
 
@@ -284,15 +343,24 @@ def resume_queue(since):
     if block is None or since != block["time"]:
         return False
     # 换过数据文件夹时，同一个编号可能是另一个任务 / in another data folder the same number can be another task
-    task = get_task(block["task_id"]) if block["task_id"] and block["folder"] == str(storage.DATA) else None
+    if block["task_id"] and block["folder"] == str(storage.DATA):
+        put_back(block["task_id"])
+    clear_block(block)
+    return True
+
+
+def put_back(task_id):
+    """
+    Everything had stopped and the user goes on: the task that was interrupted goes back into the line
+    全部停下后用户说继续：当时被中断的任务回到队伍里。
+    """
+    task = get_task(task_id)
     # 只放回网页和定时的任务；命令行的任务用 main.py --continue / tasks of the command line go on with main.py --continue
     if task and task["queued"] and task["status"] == INTERRUPTED:
         try:
-            put_in_queue(task["id"])
+            put_in_queue(task_id)
         except TaskError as e:      # 停下期间，定时计划已经给这些表建了别的任务：写明原因，不重复抓 / a schedule made another task for these tables meanwhile
-            change("tasks", {"reason": f"This task is not in the line again: {e}"}, "id = ?", task["id"])
-    clear_block(block)
-    return True
+            change("tasks", {"reason": f"This task is not in the line again: {e}"}, "id = ?", task_id)
 
 
 def count_queue():
@@ -406,6 +474,7 @@ class Run:
         self.task_id = task_id
         self.key = (None, None)     # 正在处理的表 / the table we are working on
         self.requests = 0           # 这张表用了几次请求 / requests for this table
+        self.last_log = None        # 最后一行日志的编号 / the number of the last log line
         self.log_settings = dict(log_settings)      # 运行中途改设置，不影响这个任务 / later changes do not change this task
 
     def log(self, text, level="INFO"):
@@ -415,8 +484,9 @@ class Run:
         """
         if level != "DEBUG":
             with open_tasks() as conn:
-                conn.execute("INSERT INTO task_logs (task_id, time, source, table_id, text, level) VALUES (?, ?, ?, ?, ?, ?)",
-                             (self.task_id, now(), *self.key, text, level))
+                number = conn.execute("INSERT INTO task_logs (task_id, time, source, table_id, text, level) VALUES (?, ?, ?, ?, ?, ?)",
+                                      (self.task_id, now(), *self.key, text, level)).lastrowid
+            self.last_log = number      # 真正存下以后才记 / only after it was really saved
         if self.log_settings["to_file"] and LEVELS.index(level) >= LEVELS.index(self.log_settings["level"]):
             path = storage.DATA / "logs" / f"task_{self.task_id}.log"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -576,8 +646,10 @@ def run_task(task_id, next_step=None, queued=False):
                 raise TaskError("WRONG_STATUS", f"Task {task_id} is already {row['status']}")
             conn.execute("UPDATE tasks SET status = ?, wanted = NULL, reason = NULL, started_at = COALESCE(started_at, ?) WHERE id = ?",
                          (RUNNING, now(), task_id))
+            number = last_log(conn, task_id)
         task = get_task(task_id)
         run = Run(task_id)
+        run.last_log = number
         token = current.set(run)
         client.request_count = 0        # 请求上限按一次运行计算 / the limit of requests is for one run
         end = {"status": INTERRUPTED, "reason": "the program ended unexpectedly"}
@@ -602,12 +674,15 @@ def run_task(task_id, next_step=None, queued=False):
             end["reason"] = "Ctrl+C"
             raise
         except Exception as e:
-            end["reason"] = f"{type(e).__name__}: {e}"
+            end["reason"] = reason_of(e)
             log("Stopped:", e, level="ERROR")
             raise
         finally:
             try:
                 change("tasks", {**end, "wanted": None}, "id = ?", task_id)
+            except (OSError, sqlite3.Error):
+                unsaved[str(storage.DATA), task_id] = end, run.last_log
+                raise
             finally:        # 写不进去也要离开这个任务，否则后面的请求会算到它头上 / also leave the task if this fails, or later requests would belong to it
                 current.reset(token)
         task = get_task(task_id)

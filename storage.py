@@ -14,6 +14,7 @@ version.json.gz 最后才写，没有它就是没抓完，不会当成表使用�
 decision.json.gz 记着这个版本是刚开始抓、换上了，还是被拒绝了，见 replacing.py。旧版本不改，data/raw 里的旧文件只读。
 """
 import contextlib
+import errno
 import fcntl
 import functools
 import gzip
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 from datetime import datetime, timedelta
 
 from client import StopCrawling, read_response
@@ -101,6 +103,79 @@ def not_damaged(error):
     这个错误是不是只因为 SQLite 文件被占用或打不开？其他错误都说明文件坏了。
     """
     return isinstance(error, sqlite3.OperationalError) and any(x in str(error) for x in ("locked", "unable to open", "readonly"))
+
+
+# 磁盘写满时写进任务的原因，网页会翻译 / the reason of a task when the disk is full, the page translates it
+DISK_FULL = "The disk is full, so nothing more can be saved. Make free space first, then go on"
+
+
+def causes(error):
+    """
+    This error and the errors that led to it, the newest first
+    这个错误，以及引起它的各个错误，最近的在前。
+    """
+    seen = []
+    while error and error not in seen:      # 起因有时会绕成一圈 / the causes can go round in a circle
+        seen.append(error)
+        yield error
+        error = error.__cause__ or error.__context__
+
+
+def try_to_write():
+    """
+    Write a small file that disappears at once. An error if there is no space.
+    试写一个小文件，写完自动消失。没有空间时报错。
+    """
+    with tempfile.TemporaryFile(dir=DATA) as f:
+        f.write(bytes(65536))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def writable():
+    """
+    Can a small file be written in DATA right now? False only when the disk is full.
+    现在能不能往 DATA 写小文件？只有磁盘写满时才返回 False。
+    """
+    try:
+        try_to_write()
+        return True
+    except OSError as e:
+        return e.errno not in (errno.ENOSPC, errno.EDQUOT)
+
+
+def disk_is_full(error):
+    """
+    Did this happen because the disk is full? The answer is kept in the error, so everybody who asks gets the same one.
+    这个错误是不是因为磁盘写满了？结论记在错误上，同一个错误不管谁来问，答案都一样。
+    """
+    if not hasattr(error, "disk_full"):
+        error.disk_full = find_full_disk(error)
+    return error.disk_full
+
+
+def find_full_disk(error):
+    """
+    SQLite often only says "unable to open database file", then try to write a small file
+    SQLite 常常只说“打不开文件”，这时试写一个小文件来确认。
+    """
+    unclear = False
+    for e in causes(error):
+        if hasattr(e, "disk_full"):     # 起因已经判断过，不再判断 / this cause was judged before, not again
+            if e.disk_full:
+                return True
+            continue
+        code = getattr(e, "sqlite_errorcode", None) or 0
+        if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT) or code == sqlite3.SQLITE_FULL:
+            return True
+        unclear = unclear or code & 0xFF in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR)     # 低 8 位是错误的大类 / the low 8 bits are the kind of the error
+    if not unclear:
+        return False
+    try:
+        try_to_write()
+    except OSError as e:
+        return e.errno in (errno.ENOSPC, errno.EDQUOT)
+    return False
 
 
 def read_rows(path, name):

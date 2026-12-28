@@ -17,6 +17,10 @@ from schedules import ScheduleStore
 from service import REFRESH, ServiceError
 
 
+# 计划到点时磁盘写满的原因。计划上没有“继续”，只有“立即更新” / the reason when the disk is full. A schedule has no "Continue", only "Update now"
+DISK_FULL = "The disk is full, so this update did not start. Make free space first, then click “Update now”"
+
+
 def plan_store():
     """
     The file with the saved plans
@@ -92,10 +96,12 @@ def list_schedules():
     Every schedule with the name of its plan and what became of its last task
     全部定时计划，带上方案名称和上一次任务的情况。
     """
+    # 返回计划列表前先同步已退出任务的残留状态 / recover stale running tasks before reading last_task
+    service.recover_stale()
     names = {plan["plan_id"]: plan["name"] for plan in plan_store().list_plans()}
     found = []
     for schedule in schedule_store().list_schedules():
-        task = tasks.get_task(int(schedule["last_task_id"])) if schedule["last_task_id"] else None
+        task = service.truthful_task(tasks.get_task(int(schedule["last_task_id"]))) if schedule["last_task_id"] else None
         found.append({**schedule, "plan_name": names.get(schedule["plan_id"]),
                       "last_task": task and {k: task[k] for k in ("id", "status", "total", "good", "failed", "left", "reason")}})
     return found
@@ -149,7 +155,7 @@ def run_due():
         except tasks.TaskError as e:        # 这些表已经在别的任务里 / these tables are already in another task
             result.update(status="skipped", error=str(e))
         except Exception as e:      # 原因要能在网页上查到 / the page shows the reason
-            result["error"] = f"{type(e).__name__}: {e}"
+            result["error"] = DISK_FULL if storage.disk_is_full(e) else tasks.reason_of(e)
         print(f"Schedule {schedule['name']}: {result['status']} {result['error']}")
         store.record_run_result(schedule["schedule_id"], **result)
         service.worker.wake()

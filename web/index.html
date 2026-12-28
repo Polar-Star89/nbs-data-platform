@@ -134,8 +134,15 @@
           <span class="info-banner-title" data-i18n="block.title"></span>
           <span class="info-banner-desc" id="block-reason"></span>
           <span class="info-banner-desc" id="block-waiting"></span>
-          <span class="info-banner-desc" data-i18n="block.help"></span>
+          <span class="info-banner-desc" id="block-help" data-i18n="block.help"></span>
           <button type="button" class="btn btn-sm btn-primary" id="btn-block-resume" data-i18n="block.resume"></button>
+        </div>
+        <!-- 磁盘写满后停下时，每一页都显示 / shown on every page after the disk was full -->
+        <div class="info-banner banner-stop" id="disk-banner" role="alert" hidden>
+          <span class="info-banner-title" data-i18n="disk.title"></span>
+          <span class="info-banner-desc" id="disk-reason"></span>
+          <span class="info-banner-desc" id="disk-help" data-i18n="disk.help"></span>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-disk-resume" data-i18n="block.resume"></button>
         </div>
 
         <section class="page-view active" id="page-overview" data-page="overview" aria-labelledby="overview-heading">
@@ -435,7 +442,7 @@
           </svg>
         </button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" id="pf-body">
         <p class="modal-lead" data-i18n="preflight.desc"></p>
         <div class="modal-warning-note" id="pf-retry-note" hidden></div>
         <dl class="preflight-grid">
@@ -454,7 +461,7 @@
         <details><summary id="pf-list-title"></summary><ul id="pf-table-list" class="pf-table-list"></ul></details>
         <label class="switch-label modal-warning-note" id="pf-refresh-row" hidden><input type="checkbox" id="pf-refresh-confirm"><span id="pf-refresh-text"></span></label>
       </div>
-      <div class="modal-footer"><button type="button" class="btn btn-secondary" id="btn-preflight-cancel" data-i18n="preflight.cancel"></button><button type="button" class="btn btn-primary" id="btn-preflight-confirm"></button></div>
+      <div class="modal-footer"><span class="modal-hint" id="pf-confirm-hint" data-i18n="preflight.confirmHint" hidden></span><button type="button" class="btn btn-secondary" id="btn-preflight-cancel" data-i18n="preflight.cancel"></button><button type="button" class="btn btn-primary" id="btn-preflight-confirm"></button></div>
     </div>
   </div>
 

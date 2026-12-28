@@ -66,6 +66,25 @@ def only_one():
         yield
 
 
+def is_running():
+    """
+    Is any program or thread holding tasks.lock right now?
+    Reads without writing, so it works even when the disk is full.
+    现在是不是有程序或线程正在拿着 tasks.lock？只读不写，磁盘写满时也能判断。
+    """
+    path = config.HOME / "tasks.lock"
+    try:
+        f = open(path, "r")
+    except OSError:
+        return False
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
 # ---- 全部停下的记录 / the record of a stop ----
 
 def block_file():

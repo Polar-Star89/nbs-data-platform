@@ -87,8 +87,10 @@ def overview():
     tables = catalog.saved_tables()
     records = version_records(tables)
     good = [r["saved_at"] for r in records if r["saved_at"] and r["completeness"] != "failed"]
+    # 首页任务列表用 service.list_tasks，不把已退出任务的残留 running 算成运行中
+    # use service.list_tasks so a stale running status of an exited program is never counted as active
     return {**build_overview([{"db_id": t["code"], "table_id": t["id"]} for t in tables], records,
-                             [task_record(t) for t in tasks.list_tasks(1000)], recent_limit=8),
+                             [task_record(t) for t in service.list_tasks(1000)], recent_limit=8),
             # 最近一次成功保存，不管能不能证明完整 / the last good save, also when nobody can prove that it is complete
             "latest_saved_at": max(good, key=datetime.fromisoformat, default=None)}
 

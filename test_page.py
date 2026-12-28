@@ -7,16 +7,20 @@ Run: python -m unittest test_page
 """
 import ast
 import contextlib
+import datetime as dt
 import gzip
 import http.client
 import io
 import json
+import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 
 import pages
 import server
@@ -28,6 +32,7 @@ import updates
 from tasks import FINISHED, PAUSED, RUNNING
 from test_fetcher import ok, reply
 from test_pages import FakePages
+from test_service import full_disk
 from test_storage import INDICATORS, values
 
 HERE = Path(__file__).resolve().parent
@@ -215,10 +220,16 @@ class TestChoosing(TestPage):
         self.assertEqual((tasks.list_tasks(), self.asked, self.counts()), ([], self.asked, ["1", "1", "1"]))
         # 强刷要先勾选；连点三次只有一个任务 / refresh must be confirmed first; three clicks make one task
         self.page.run("document.querySelectorAll('input[name=\"catalog-mode\"]')[1].click(); null")
+        self.page.run("$('pf-body').scrollTop = 300; null")
+        self.assertTrue(self.page.run("$('pf-confirm-hint').hidden"))
         self.page.click("btn-open-preflight")
+        self.assertEqual(self.page.run("$('pf-body').scrollTop"), 0)        # 每次打开都从最上面看起 / always opens at the top
         self.page.click("btn-preflight-confirm")
         self.assertEqual(tasks.list_tasks(), [])
+        # 按钮不能点时，旁边写明要先勾选 / while the button cannot be used, the text next to it says why
+        self.assertEqual((self.page.run("$('pf-confirm-hint').hidden"), self.page.text("pf-confirm-hint")), (False, "请先勾选上面的确认"))
         self.page.click("pf-refresh-confirm")
+        self.assertTrue(self.page.run("$('pf-confirm-hint').hidden"))
         self.page.run("for (let i = 0; i < 3; i += 1) $('btn-preflight-confirm').click(); null")
         self.assertEqual([(t["name"], t["refresh"], t["total"]) for t in tasks.list_tasks()], [("我的方案<b>", 1, 1)])
         self.assertEqual((self.page.text("topbar-page-title"), self.page.text("task-id-display")), ("采集任务", "1"))
@@ -370,6 +381,231 @@ class TestWatching(TestPage):
         self.page.offline = False
         self.page.go("catalog")
         self.assertEqual(self.page.text("topbar-api-status"), "后端已连接")
+
+    def test_killed_during_request_not_both_stopped_and_running(self):
+        # 请求过程中强制结束另一个程序：页面上绝不能同时出现“采集已全部停下”和“运行中”
+        # another process force-killed during a request: never show both "all stopped" and "running" on the page
+        task_id = self.start_task("表一", "表三")
+        code = f"""
+import os, sys
+sys.path.insert(0, {str(HERE)!r})
+from pathlib import Path
+from unittest.mock import patch
+import config, storage, tasks
+storage.DATA, config.HOME = Path({str(storage.DATA)!r}), Path({str(lock.config.HOME)!r})
+def die(*args, **kwargs):
+    os._exit(9)
+with patch("client.requests.request", side_effect=die), patch("progress.time.sleep"):
+    tasks.run_task({task_id})
+"""
+        done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=HERE)
+        self.assertEqual(done.returncode, 9, done.stderr)
+        self.page.run("tick(2000); null")
+        self.assertFalse(self.page.run("$('block-banner').hidden"))
+        self.assertIn("上次请求中断", self.page.text("block-reason"))
+        self.assertEqual(self.page.text("task-status-badge"), "意外中断")
+        self.assertEqual(self.page.text("stat-running"), "0")
+        self.assertTrue(self.page.run("$('nav-task-badge').hidden"))
+        self.page.go("overview")
+        self.assertEqual(self.page.text("kpi-active"), "0")
+
+
+class TestFullDiskPage(TestPage):
+    def test_what_the_page_says(self):
+        # 抓取时磁盘写满：不能还说“运行中”，每一页都说清原因和做法，中英文都有；腾出空间后点一次“继续”就接着做
+        # the disk gets full: the page must not say "running", every page says why and what to do, in both languages. Then one click goes on
+        disk = contextlib.ExitStack()
+        self.addCleanup(disk.close)
+
+        def answer(*args, **more):
+            if len(self.asked) == 1:
+                disk.enter_context(full_disk())
+            return self.table_answer(*args, **more)
+        self.request.side_effect = answer
+        task_id = self.start_task("表一", "表三")
+        self.assertTrue(self.page.run("$('disk-banner').hidden"))
+        service.worker.start()
+        for _ in range(500):
+            if service.show_disk():
+                break
+            threading.Event().wait(0.01)
+        self.page.run("tick(2000); null")
+        self.assertEqual((self.page.text("task-status-badge"), self.page.text("stat-running")), ("意外中断", "0"))
+        self.assertIn("磁盘空间不足", self.page.text("task-reason-text"))
+        self.assertEqual(self.page.run("['pause', 'resume', 'stop'].map((x) => $(`btn-task-${x}`).disabled)"), [True, False, False])
+        for route in ("overview", "tasks"):
+            self.page.go(route)
+            self.assertFalse(self.page.run("$('disk-banner').hidden"))
+            for words in ("磁盘空间不足", "已停下", "先腾出空间", "继续"):
+                self.assertIn(words, self.page.text("disk-banner"))
+        # 还满着就点：说清是磁盘，不出现英文的程序报错 / still full: the message is about the disk, not an error of the program
+        self.page.click("btn-task-resume")
+        self.page.click("btn-task-stop")
+        self.assertIn("磁盘空间不足", self.page.toasts())
+        self.assertNotRegex(self.page.toasts(), "OperationalError|程序内部出错|unable")
+        self.page.click("btn-lang-toggle")
+        self.assertRegex(self.page.text("disk-banner"), "disk is full.*free space")
+        self.assertNotRegex(self.page.text("disk-banner") + self.page.text("task-reason-text"), "[\u4e00-\u9fff]")
+        self.page.click("btn-lang-toggle")
+        # 刷新网页以后还在 / still there after a reload
+        self.page = self.open({"nbs_page": "tasks"})
+        self.assertFalse(self.page.run("$('disk-banner').hidden"))
+        self.assertEqual(self.page.text("task-status-badge"), "意外中断")
+        disk.close()
+        self.request.side_effect = self.table_answer
+        self.page.click("btn-task-resume")
+        self.assertTrue(self.page.run("$('disk-banner').hidden"))
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 2)
+
+    def test_button_when_no_task_is_left(self):
+        # 写满后停止了唯一的任务：还停着，提示条写明计划也在等，点上面的“继续采集”解除 / the only task was stopped: everything still waits, the button of the message ends it
+        disk = contextlib.ExitStack()
+        self.addCleanup(disk.close)
+
+        def answer(*args, **more):
+            disk.enter_context(full_disk())
+            return self.table_answer(*args, **more)
+        self.request.side_effect = answer
+        self.start_task("表一")
+        service.worker.start()
+        for _ in range(500):
+            if service.show_disk():
+                break
+            threading.Event().wait(0.01)
+        self.page.run("tick(2000); null")
+        self.page.click("btn-disk-resume")      # 还满着 / still full
+        self.assertIn("磁盘空间不足", self.page.toasts())
+        self.assertFalse(self.page.run("$('disk-banner').hidden"))
+        disk.close()
+        self.page.click("btn-task-stop")
+        self.assertEqual((self.page.text("task-status-badge"), self.page.run("$('disk-banner').hidden")), ("已停止", False))
+        self.assertRegex(self.page.text("disk-banner"), "定时更新.*继续采集")
+        self.page.click("btn-lang-toggle")
+        self.assertRegex(self.page.text("disk-banner"), "schedules.*Continue collecting")
+        self.page.click("btn-disk-resume")
+        self.assertTrue(self.page.run("$('disk-banner').hidden"))
+        self.assertEqual(sum(x == "POST /api/disk/resume" for x in self.page.sent), 2)
+
+    def test_waiting_task_can_go_on(self):
+        # 排队的任务还没开始就写满：也能点“继续” / the disk is full before the task starts: "continue" works too
+        disk = contextlib.ExitStack()
+        self.addCleanup(disk.close)
+        task_id = self.start_task("表一")
+        self.assertTrue(self.page.run("$('btn-task-resume').disabled"))
+        disk.enter_context(full_disk())
+        service.worker.start()
+        for _ in range(500):
+            if service.show_disk():
+                break
+            threading.Event().wait(0.01)
+        disk.close()
+        self.page.run("tick(2000); null")
+        self.page.click("btn-task-resume")
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 1)
+
+    def test_disk_and_website_stop_together(self):
+        # 磁盘写满与网站限制同时存在：点击前按钮区分明确，只点磁盘按钮不可提示已恢复采集，网站按钮可写时一并解除
+        # disk full and website restriction together: buttons are distinct beforehand, disk button must not claim collecting resumed, website button clears both when writable
+        disk = contextlib.ExitStack()
+        self.addCleanup(disk.close)
+        task_id = self.start_task("表一")
+        disk.enter_context(full_disk())
+        service.worker.start()
+        for _ in range(500):
+            if service.show_disk():
+                break
+            threading.Event().wait(0.01)
+        # 先短暂恢复可写以写入网站停止记录，再恢复磁盘写满状态 / briefly allow writes to save the block record, then re-enable full disk
+        disk.close()
+        lock.save(lock.block_file(), {"time": "2026-01-01T00:00:00", "kind": "RESTRICTED", "status": 403,
+                                      "reason": "x", "task_id": None, "folder": None, "resumed_at": None}).close()
+        disk.enter_context(full_disk())
+        self.page.run("tick(2000); null")
+        self.assertFalse(self.page.run("$('block-banner').hidden || $('disk-banner').hidden"))
+        # 中英文点击前明确区分两处按钮与说明 / both buttons and help texts are distinct in zh and en before clicking
+        self.assertEqual(self.page.text("btn-disk-resume"), "仅解除磁盘暂停")
+        self.assertEqual(self.page.text("btn-block-resume"), "解除网站限制并继续")
+        self.assertIn("网站限制仍在", self.page.text("disk-help"))
+        self.assertIn("一并解除", self.page.text("block-help"))
+        self.page.click("btn-lang-toggle")
+        self.assertEqual(self.page.text("btn-disk-resume"), "Clear disk pause only")
+        self.assertEqual(self.page.text("btn-block-resume"), "Clear website stop & continue")
+        self.assertIn("website restriction remains", self.page.text("disk-help"))
+        self.assertIn("both stops are cleared", self.page.text("block-help"))
+        self.assertNotRegex(self.page.text("block-banner") + self.page.text("disk-banner"), "[\u4e00-\u9fff]")
+        self.page.click("btn-lang-toggle")
+        # 磁盘仍写满时两个按钮都不能解除 / when still full, neither button clears the stops
+        self.page.click("btn-disk-resume")
+        self.assertIn("磁盘空间不足", self.page.toasts())
+        self.assertFalse(self.page.run("$('block-banner').hidden || $('disk-banner').hidden"))
+        self.page.click("btn-block-resume")
+        self.assertIn("磁盘空间不足", self.page.toasts())
+        self.assertFalse(self.page.run("$('block-banner').hidden || $('disk-banner').hidden"))
+        # 腾出空间后只点磁盘按钮：只解除磁盘暂停，网站保护仍在且不提示已恢复采集 / free disk and click disk button: only disk clears, website stop remains, no false resumed toast
+        asked_before = len(self.asked)
+        disk.close()
+        self.page.click("btn-disk-resume")
+        self.assertTrue(self.page.run("$('disk-banner').hidden"))
+        self.assertFalse(self.page.run("$('block-banner').hidden"))
+        self.assertEqual(self.page.text("btn-block-resume"), "继续采集")
+        self.assertIn("磁盘暂停已解除，但网站限制仍在", self.page.toasts())
+        self.assertNotIn("已恢复，排队的任务会接着运行", self.page.toasts())
+        self.assertEqual(len(self.asked), asked_before)
+        # 再次同时存在并腾出空间后点网站按钮：一并解除两处（英文也验证） / both stops again, writable, click website button: clears both (check English too)
+        service.worker.disk = {"time": "2026-01-01T00:00:01", "task_id": task_id}
+        self.page.run("tick(2000); null")
+        self.assertFalse(self.page.run("$('block-banner').hidden || $('disk-banner').hidden"))
+        self.page.click("btn-lang-toggle")
+        self.page.click("btn-block-resume")
+        self.assertTrue(self.page.run("$('block-banner').hidden && $('disk-banner').hidden"))
+        self.assertIn("Website restriction and disk pause cleared", self.page.toasts())
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 1)
+
+    def test_terminal_full_again_does_not_show_running(self):
+        # 终端继续任务时再次磁盘写满退出、磁盘仍满：页面必须显示磁盘停下提示与“意外中断”，不能显示“运行中”
+        # terminal continues and exits due to full disk again while still full: page shows disk banner and interrupted, never running
+        disk = contextlib.ExitStack()
+        self.addCleanup(disk.close)
+
+        def fill_first(*args, **more):
+            if len(self.asked) == 1:
+                disk.enter_context(full_disk())
+            return self.table_answer(*args, **more)
+
+        self.request.side_effect = fill_first
+        task_id = self.start_task("表一", "表三")
+        service.worker.start()
+        for _ in range(500):
+            if service.show_disk():
+                break
+            threading.Event().wait(0.01)
+        disk.close()
+
+        # 在终端接着跑，第二张表请求后再次写满退出 / continue in terminal-like process, hit full disk again on second table
+        def fill_third(*args, **more):
+            if len(self.asked) == 3:
+                disk.enter_context(full_disk())
+            return self.table_answer(*args, **more)
+
+        self.request.side_effect = fill_third
+        with patch.object(tasks, "unsaved", {}):
+            tasks.recover()
+            self.assertRaises((OSError, sqlite3.Error, lock.NotWritable), tasks.run_task, task_id)
+        # 磁盘仍写满时网页轮询：不能显示“运行中”，应显示磁盘停下和真实原因 / poll while disk is still full: never running, show disk banner & reason
+        self.page.run("tick(2000); null")
+        self.assertFalse(self.page.run("$('disk-banner').hidden"))
+        self.assertEqual(self.page.text("task-status-badge"), "意外中断")
+        self.assertEqual(self.page.text("stat-running"), "0")
+        self.assertIn("磁盘空间不足", self.page.text("task-reason-text"))
+        self.assertTrue(self.page.run("$('nav-task-badge').hidden"))
+        self.page.go("overview")
+        self.assertEqual(self.page.text("kpi-active"), "0")
+        # 腾出空间并点继续采集后顺利完成 / free space and resume from disk banner finishes the task
+        disk.close()
+        self.request.side_effect = self.table_answer
+        self.page.click("btn-disk-resume")
+        self.assertTrue(self.page.run("$('disk-banner').hidden"))
+        self.assertEqual(self.wait_for(task_id, FINISHED)["good"], 2)
 
 
 class TestLanguage(TestPage):
@@ -566,6 +802,10 @@ class TestDamagedVersion(TestPage):
                     self.assertEqual(page.text("raw-meta-complete"), status)
                     self.assertIn(text, page.text("raw-reasons"))
                     self.assertNotRegex(page.text("raw-data-table"), "读取中|Loading")
+                    # 表格处也要写明打不开和原因，提示消失后还看得到 / the place of the table says it too, it stays after the message is gone
+                    self.assertNotRegex(page.text("raw-data-table"), "没有符合条件|Nothing matches")
+                    self.assertIn("这个版本打不开" if status == "不完整" else "This version cannot be opened", page.text("raw-data-table"))
+                    self.assertIn(text, page.text("raw-data-table"))
                     self.assertIn(path, page.toasts())
                     self.assertNotIn("3:t1", page.toasts())
                     if status == "不完整":
@@ -855,6 +1095,25 @@ class TestSchedulesAndSettings(TestPage):
         self.page.press("schedules-list", "删除")
         self.page.press("schedules-list", "再点一次确认删除")
         self.assertEqual(updates.list_schedules(), [])
+
+    def test_disk_is_full_when_the_time_comes(self):
+        # 只有数据盘写满：计划卡片说的按钮，卡片上真的有 / only the disk with the data is full: the card names a button that it really has
+        plan = updates.save_plan("方案甲", {"tables": ["3:t1"]})
+        updates.save_schedule({"name": "每周", "plan_id": plan["plan_id"], "frequency": "weekly", "day_of_week": 1, "hour": 3})
+        store, later = updates.ScheduleStore, dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=8)
+        full = sqlite3.OperationalError("database or disk is full")
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+        with patch.object(updates, "ScheduleStore", lambda path: store(path, clock=lambda: later)), \
+                patch.object(tasks, "create_task", side_effect=full), contextlib.redirect_stdout(io.StringIO()):
+            updates.run_due()
+        self.assertEqual(updates.list_schedules()[0]["last_status"], "failed")
+        self.page.go("schedules")
+        for words, label, other in (("磁盘空间不足，这次更新没有开始。请先腾出空间，再点“立即更新”", "立即更新", "继续"),
+                                    ("The disk is full, so this update did not start. Make free space first, then click “Update now”", "Update now", "Continue")):
+            self.assertIn(words, self.page.text("schedules-list"))
+            self.assertNotIn(other, self.page.text("schedules-list"))
+            self.assertTrue(self.page.run(f"Boolean(buttonIn('schedules-list', '{label}'))"))
+            self.page.click("btn-lang-toggle")
 
     def test_old_schedule_that_only_fills(self):
         # 以前存的补缺计划不会自动改，列表里提醒可以换 / an old schedule is not changed, the list says that it can be
