@@ -310,6 +310,14 @@ class TestWaitingWorker(FakePages):
         with patch.object(service.completeness, "check_saved", return_value=[report, {**report, "cells": {}}]):
             self.assertEqual([v["not_offered"] for v in service.list_versions("3:t1")], [296, 0])
 
+    def test_three_kinds_of_cells_that_are_not_there(self):
+        # 网站没有提供、超出声明范围、应有但缺失，三个数分开给 / three numbers, one for each kind
+        kinds = service.completeness
+        report = {"version": "v", "status": "unknown", "finished": True, "reasons": [], "fetched_at": None, "batches": [],
+                  "cells": {kinds.NOT_OFFERED: 5, kinds.OUTSIDE: 7, kinds.NOT_KNOWN: 1, kinds.NOT_FETCHED: 2, kinds.NOT_ASKED: 4, kinds.BLANK: 9}}
+        with patch.object(service.completeness, "check_saved", return_value=[report]):
+            self.assertEqual([(v["not_offered"], v["outside"], v["missing"]) for v in service.list_versions("3:t1")], [(5, 7, 7)])
+
 
 class TestAskedLate(FakePages):
     def test_old_yearly_table(self):

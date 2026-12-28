@@ -14,9 +14,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import completeness
 import storage
 from config import DATABASES, PROVINCES
-from database import TABLES, Conflict, WrongDatabase, create_tables, save_table, save_tables
+from database import TABLES, Conflict, WrongDatabase, create_tables, import_table, is_imported, save_table, save_tables
 from query import get_rows
 from test_fetcher import save_old
 
@@ -30,7 +31,8 @@ def make_doc(values, day=1, code="3", table_id="t1", ids=("a",), unit="y"):
         "database": DATABASES[code][0],
         "table": {"id": table_id, "code": code, "path": f"path {table_id}", "root_id": "r"},
         "fetched_at": f"2025-01-{day:02}T00:00:00",
-        "indicators": [{"_id": i, "du": "u", "du_name": unit} for i in ids],
+        # 网站写明从最早的那一年开始，更早的不算缺 / the website says that the table begins in the first of these years
+        "indicators": [{"_id": i, "du": "u", "du_name": unit, "daterange_sdate": f"{min(values)}-01-01 00:00:00"} for i in ids],
         "results": [[{"code": f"{year}YY", "values": [
             {"_id": i, "i_showname": f"name {i}", "du": "u", "du_name": unit, "catalogid": table_id,
              "value": text, **area} for i in ids]} for year, text in values.items()]],
@@ -90,7 +92,7 @@ class TestRefresh(unittest.TestCase):
         # 中间缺了 2024：不能确定是真的没有，标成待核
         save_table(self.conn, make_doc({2025: "1", 2024: "2", 2023: "3"}))
         _, missing = save_table(self.conn, make_doc({2025: "1", 2023: "3"}, day=2))
-        self.assertEqual(missing, ["2024YY"])
+        self.assertEqual(missing, ["2024YY a (0 of 1 areas)"])
         self.assertEqual(self.values()["2024"], (2, "pending"))
         self.assertEqual(self.missing(), [("2024YY", "a")])
 
@@ -135,6 +137,20 @@ class TestRefresh(unittest.TestCase):
             wanted = areas if period["code"] == "2024YY" else [(x["value"], "1") for x in PROVINCES]
             period["values"] = [{**row, "areaCode": area, "value": text} for area, text in wanted]
         return doc
+
+    def test_the_same_words_as_the_check(self):
+        # 停更以后的格子和真正缺的格子分开记，说法和完整性检查一样 / cells after the end and lost cells have different reasons, the words of completeness.py
+        doc = make_doc({2020: "1", 2019: "", 2017: "2"})
+        doc["indicators"][0]["daterange_edate"] = "2021-01-01 00:00:00"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(import_table(self.conn, doc))
+        found = self.conn.execute("SELECT period, reason FROM missing_parts ORDER BY period").fetchall()
+        lost, after = completeness.NOT_KNOWN, completeness.OUTSIDE
+        self.assertEqual(found, [("2018YY", lost), ("2021YY", lost), ("2022YY", after), ("2023YY", after), ("2024YY", after), ("2025YY", after)])
+        self.assertIn("2 missing parts (2018YY a (0 of 1 areas), 2021YY a (0 of 1 areas))", out.getvalue())
+        self.assertIn(f"4 cells were not returned: {after}", out.getvalue())
+        counts, _ = completeness.check_cells(doc["table"], doc["indicators"], doc["results"][0], doc["fetched_at"])
+        self.assertEqual(counts[lost], 2)
 
     def test_repeated_rows_do_not_hide_missing_areas(self):
         codes = [x["value"] for x in PROVINCES]
@@ -442,6 +458,46 @@ class TestOldDatabase(unittest.TestCase):
                     runpy.run_path(str(Path(__file__).with_name("query.py")), run_name="__main__")
                 self.assertIn(words, str(stop.exception))
                 self.assertEqual(path.read_bytes(), old)
+
+    def test_reason_is_added_to_an_older_database(self):
+        # 旧程序建的 missing_parts 没有原因：只加一列，其他一个字都不变，再导入一次就填上
+        # missing_parts of an older program has no reason: one more column, nothing else changes, the next import fills it in
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "old.db"
+            conn = sqlite3.connect(path)
+            self.addCleanup(conn.close)
+            create_tables(conn)
+            doc = make_doc({2024: "1", 2022: "3"})
+            save_table(conn, doc)
+            conn.execute("CREATE TABLE old AS SELECT source, table_id, period, indicator_id, area FROM missing_parts")
+            conn.execute("DROP TABLE missing_parts")
+            conn.execute(f"CREATE TABLE missing_parts ({TABLES['missing_parts'].replace('area TEXT, reason TEXT,', 'area TEXT,')})")
+            conn.execute("INSERT INTO missing_parts SELECT * FROM old")
+            conn.execute("DROP TABLE old")
+            conn.commit()
+            everything = {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in TABLES}
+            # 查询照常能用，不改文件 / asking still works and changes nothing
+            before = path.read_bytes()
+            with patch("config.DB_FILE", path), patch("sys.argv", ["query.py"]), contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.suppress(SystemExit):
+                    runpy.run_path(str(Path(__file__).with_name("query.py")), run_name="__main__")
+            self.assertEqual(path.read_bytes(), before)
+            create_tables(conn)
+            self.assertEqual({name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in TABLES if name != "missing_parts"},
+                             {name: rows for name, rows in everything.items() if name != "missing_parts"})
+            self.assertEqual(conn.execute("SELECT * FROM missing_parts").fetchall(), [(*row, None) for row in everything["missing_parts"]])
+            self.assertFalse(is_imported(conn, doc))
+            save_table(conn, doc)
+            self.assertEqual(conn.execute("SELECT period, reason FROM missing_parts").fetchall(), [("2023YY", completeness.NOT_KNOWN), ("2025YY", completeness.NOT_DUE)])
+            self.assertTrue(is_imported(conn, doc))
+            # 别的表结构不对，仍然一个字节都不改 / another table with a wrong structure still stops everything
+            conn.execute("ALTER TABLE missing_parts DROP COLUMN reason")
+            conn.execute("DROP TABLE problems")
+            conn.execute("CREATE TABLE problems (x TEXT)")
+            conn.commit()
+            before = path.read_bytes()
+            self.assertRaises(WrongDatabase, create_tables, conn)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_new_structure_is_accepted(self):
         conn = sqlite3.connect(":memory:")

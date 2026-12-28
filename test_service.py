@@ -202,6 +202,30 @@ class TestSubmit(FakeService):
                 self.assertEqual(self.wrong("PREVIEW_OUTDATED", service.submit, preview["preview_id"]), "preview_id")
                 self.assertEqual((len(tasks.list_tasks(99)), len(self.asked)), (count, asked))
 
+    def test_refresh_after_a_file_is_gone(self):
+        # 强制刷新：预检以后只有 version.json.gz 被删或损坏，也要重新预检，不建任务，不发请求
+        # refresh: only version.json.gz is gone or damaged after the preview. Look again, no task and no request
+        service.worker.start()
+        table = service.find_table("3:t1")
+        for change in ("gone", "damaged", "new version"):
+            with self.subTest(change):
+                forget(table)
+                self.wait_for(service.submit(service.make_preview({"tables": ["3:t1"]})["preview_id"]), FINISHED)
+                preview = service.make_preview({"tables": ["3:t1"]}, REFRESH)
+                last = storage.list_versions(table)[0] / storage.LAST_FILE
+                if change == "gone":
+                    last.unlink()
+                elif change == "damaged":
+                    last.write_bytes(b"x")
+                else:       # 别的任务已经抓了一个新版本 / another task has fetched a newer version
+                    self.wait_for(tasks.create_task([table], True, queued=True), FINISHED)
+                count, asked = len(tasks.list_tasks(99)), len(self.asked)
+                self.wrong("PREVIEW_OUTDATED", service.submit, preview["preview_id"], True)
+                self.assertEqual((len(tasks.list_tasks(99)), len(self.asked)), (count, asked))
+                # 重新预检看到的就是现在的样子，可以确认 / a new preview shows what is there now, and it can be confirmed
+                self.wait_for(service.submit(service.make_preview({"tables": ["3:t1"]}, REFRESH)["preview_id"], True), FINISHED)
+                self.assertGreater(len(self.asked), asked)
+
     def test_confirmed_again_after_the_task_is_done(self):
         # 任务做完以后，表的情况当然变了；重复确认仍然是同一个任务 / after the task the files have changed, but it is still the same task
         service.worker.start()

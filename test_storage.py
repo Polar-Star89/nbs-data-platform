@@ -97,6 +97,7 @@ class TestVersions(FakeTables):
                 self.assertEqual((last["started_at"], last["fetched_at"]),
                                  (records[0]["fetched_at"], records[-1]["fetched_at"]))
                 self.assertEqual(len(last["files"]), count)
+                self.assertEqual(storage.load(table)["times"], [r["fetched_at"] for r in records[1:]])
 
     def test_old_versions_and_old_files_stay(self):
         save_old(NATIONAL, INDICATORS, [values(NATIONAL, "ab", {"2025YY": "9"})])
@@ -498,7 +499,8 @@ class TestOriginal(FakeTables):
             count = sum(len(p["values"]) for batch in doc["results"] for p in batch)
             self.assertEqual(len(view["cells"]) + len(view["no_area"]), count)
             self.assertTrue(all(text == "" for *_, text in view["no_area"]))
-            total += count
+            # 1948 年全是空值，只有重新抓过的年度表才有 / 1948 is empty, only yearly tables that were fetched again have it
+            total += sum(len(p["values"]) for batch in doc["results"] for p in batch if p["code"] != "1948YY")
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 original.show(view)
             self.assertIn(view["indicators"][-1]["name"], out.getvalue())

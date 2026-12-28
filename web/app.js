@@ -71,12 +71,21 @@
     return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
   }
 
-  // 有固定文案的错误用文案，其他的按现在的语言显示程序写的原因
-  // known codes have a text here, others show the reason of the program in the language of the page
+  // 表的名称，也就是它在目录里的位置；页面还不知道时只能写编号 / the name of a table is its place in the catalog, or its key if the page does not know it yet
+  const tableName = (key) => ((state.saved || []).find((x) => x.key === key) || {}).path || key;
+
+  // 有固定文案的错误用文案，其他的按现在的语言显示程序写的原因。文案里带的原因也要翻译
+  // known codes have a text here, others show the reason of the program in the language of the page. A reason inside a text is translated too
   function errorText(error) {
     const key = `error.${error.code}`;
-    if (t(key) !== key) return t(key, { message: error.message });
+    if (t(key) !== key) return t(key, { message: i18n.reason(error.message || "") });
     return i18n.reason(error.message || error);
+  }
+
+  // 文件损坏或不能接受时，还要写明是哪张表 / if a file is damaged or a version cannot be accepted, also name the table
+  function errorWithTable(error) {
+    const named = error.table && ["DAMAGED", "NOT_ACCEPTABLE"].includes(error.code);
+    return named ? t("error.ofTable", { table: tableName(error.table), reason: errorText(error) }) : errorText(error);
   }
 
   // 在角上短暂显示一条消息 / show a message for a few seconds
@@ -103,7 +112,7 @@
     } catch (error) {
       if (!error || !error.code) console.error(error);
       if (error && error.code === "NETWORK") setOnline(false);
-      toast(errorText(error || {}), "danger");
+      toast(errorWithTable(error || {}), "danger");
       return undefined;
     }
   }
@@ -509,6 +518,11 @@
     text("task-progress-percent", `${percent}%`);
     $("task-progress-fill").style.width = `${percent}%`;
     $("task-progress-bar").setAttribute("aria-valuenow", percent);
+    // 正在处理哪一张表。刚好在两张表之间时，写下一张 / which table is being handled; between two tables, the next one
+    const list = task && task.status === "running" ? task.tables : [];
+    const current = list.find((x) => x.status === "running") || list.find((x) => x.status === "waiting");
+    $("task-current").hidden = !current;
+    fill("task-current", current ? [t("tasks.current", { position: current.position, total }), raw(current.path)] : []);
     // 任务在这些状态时才能操作 / possible only with these statuses
     const can = (...list) => Boolean(task) && list.includes(task.status);
     $("btn-task-pause").disabled = !can("waiting", "running");
@@ -641,6 +655,7 @@
   // 读取这张表的全部版本 / load all versions of this table
   async function loadVersions() {
     const key = state.tableKey;
+    state.rawLoading = true; // 第一次打开这一页时也要算正在读取 / also when this page is opened for the first time
     try {
       await showVersions();
     } finally {
@@ -759,7 +774,10 @@
     text("raw-meta-source", d ? d.source.path : "—");
     text("raw-meta-saved-at", d ? when(d.source.fetched_at) : "—");
     fill("raw-meta-complete", version ? completeBadge(version.status) : "—");
+    // 没有的格子分三种，和完整性检查、验收报告的说法一样 / three kinds of cells that are not there, as in the check and the report
     text("raw-meta-not-offered", version ? String(version.not_offered) : "—");
+    text("raw-meta-outside", version ? String(version.outside) : "—");
+    text("raw-meta-missing", version ? String(version.missing) : "—");
     const accepted = version && version.accepted;
     fill("raw-reasons", (version ? version.reasons : []).map((x) => el("li", {}, i18n.reason(x))),
       accepted ? el("li", {}, t("refused.accepted", { ...accepted, time: when(accepted.time) })) : []);
@@ -843,22 +861,24 @@
     $(open ? "btn-refused-cancel" : "btn-refused-accept").focus();
   }
 
-  // 问后端现在用的是哪个版本，还在换就等它换完。一直连不上时返回 undefined，表示不知道
-  // ask which version is in use now, and wait while the switch is still running. undefined means that nobody knows, because the backend does not answer
+  // 问后端现在用的是哪个版本，还在换就等它换完，返回 { version }。后端回答了、但说不清时返回 { problem }，例如版本记录坏了。
+  // 一直连不上时返回 {}，表示不知道
+  // ask which version is in use now, wait while the switch is still running, and return { version }. If the backend answers but cannot tell,
+  // for example because the list of versions is damaged, return { problem }. {} means that the backend does not answer
   async function askInUse(key) {
     for (let failed = 0; failed < 15;) {
       try {
         const now = await api.inUse(key);
         setOnline(true);
-        if (!now.switching) return now.version;
+        if (!now.switching) return { version: now.version };
       } catch (error) {
-        if (!error || error.code !== "NETWORK") return undefined;
+        if (!error || error.code !== "NETWORK") return { problem: errorText(error || {}) };
         setOnline(false);
         failed += 1;
       }
       await new Promise((done) => { setTimeout(done, POLL_MS); });
     }
-    return undefined;
+    return {};
   }
 
   // 用户确认接受。后端会重新核对，清单变了就不接受。不管成功、失败还是断线，最后都以后端说的“正在用的版本”为准
@@ -866,7 +886,7 @@
   async function acceptRefused() {
     const [r, key] = [state.refused, state.tableKey];
     if (!r || !state.accepting || state.switching) return;
-    const table = (state.saved.find((x) => x.key === key) || {}).name || key;
+    const table = tableName(key);
     state.switching = true; // 从现在起不能取消，也不能再点 / from now on nothing can be cancelled or clicked again
     renderRefused();
     let problem = null;
@@ -876,15 +896,16 @@
       if (!error || !error.code) console.error(error);
       problem = error || {};
     }
-    const version = await askInUse(key);
+    const { version, problem: unclear } = await askInUse(key);
     const used = version === r.new.version;
     // 另一个页面可能刚好换成了同一个版本：已经换上，就不再说“没有换上” / another page may have switched to the same version: then do not say that it failed
-    if (problem && !used) toast(errorText(problem), "danger");
+    if (problem && !used) toast(errorWithTable(problem), "danger");
     state.switching = false;
     if (key === state.tableKey) state.accepting = false;
     renderRefused();
     const time = when(used ? r.new.fetched_at : r.old.fetched_at);
-    if (version === undefined) toast(t("refused.unknownNow", { table }), "danger");
+    if (unclear !== undefined) toast(t("refused.unclearNow", { table, reason: unclear }), "danger");
+    else if (version === undefined) toast(t("refused.unknownNow", { table }), "danger");
     else if (used) toast(t("refused.toast", { table, time }), "success");
     else toast(version === r.old.version ? t("refused.notSwitched", { table, time }) : t("refused.otherVersion", { table, version }), "danger");
     if (key === state.tableKey && version !== undefined) await openTable(used ? { version: null } : {});

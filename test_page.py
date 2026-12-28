@@ -7,6 +7,7 @@ Run: python -m unittest test_page
 """
 import ast
 import contextlib
+import gzip
 import http.client
 import io
 import json
@@ -257,11 +258,13 @@ class TestWatching(TestPage):
         self.page.run("tick(2000); null")
         self.assertEqual((self.page.text("task-status-badge"), self.page.text("stat-running"), self.page.text("stat-waiting")), ("运行中", "1", "2"))
         self.assertEqual(self.page.text("nav-task-badge"), "1")
+        # 进度下面写明正在处理哪一张表 / the name of the table is under the progress
+        self.assertEqual((self.page.run("$('task-current').hidden"), self.page.text("task-current")), (False, "正在处理第 1 张，共 3 张：年度数据 / 人口 / 表一"))
         self.page.click("btn-task-pause")
         self.hold.set()
         self.wait_for(task_id, PAUSED)
         self.page.run("tick(2000); null")
-        self.assertEqual(self.page.text("task-status-badge"), "已暂停")
+        self.assertEqual((self.page.text("task-status-badge"), self.page.run("$('task-current').hidden")), ("已暂停", True))
         self.page.click("btn-task-resume")
         self.wait_for(task_id, FINISHED)
         self.page.run("tick(2000); null")
@@ -270,6 +273,7 @@ class TestWatching(TestPage):
         self.assertEqual((self.page.text("task-status-badge"), self.page.text("task-sum")), ("完成，有失败的表", "合计 3 = 表的总数 3"))
         self.assertIn("网站返回了空内容", self.page.text("task-tables"))
         self.assertIn("[表一]", self.page.text("task-log-panel"))
+        self.assertTrue(self.page.run("$('task-current').hidden"))
         self.assertEqual(self.page.text("task-log-count"), f"{len(tasks.get_logs(task_id))} 行")
         # 刷新网页：还是这个任务，不会再提交 / reload the page: the same task, nothing is submitted
         self.page = self.open({"nbs_page": "tasks", "nbs_active_task_id": str(task_id), "nbs_lang": "en"})
@@ -404,7 +408,9 @@ class TestLanguage(TestPage):
         texts = ["Blocked: The answer of the website cannot be understood, maybe access is restricted (ConnectionError: unknown)",
                  "the program ended unexpectedly", "Ctrl+C", "the next step failed, see the log", "ReadTimeout", "ConnectionError", "Status Code: 503",
                  "Website message: busy (success: False)", "Unexpected response structure", "Response has no data",
-                 "12 cells are not known", "296 cells before 198601SS are not offered by the website, the first period with a value is 201301SS",
+                 "12 cells are not known", "12 cells are missing, the cause is not known",
+                 "100 cells are outside the declared range, the website wrote that the indicator begins later or has ended",
+                 "not in the response", "not in the response, the website only wrote the year in which the indicator ends", "296 cells before 198601SS are not offered by the website, the first period with a value is 201301SS",
                  "1948 was not asked for, the table must be fetched again", "root_id is not the same as in the catalog", "the version is not finished", "version.json.gz is damaged: ValueError: wrong version",
                  "version.json.gz: the times do not match the responses", "version.json.gz lists 2 files, but 3 are needed", "files that are not needed: 009.json.gz",
                  "without the list of indicators, the other responses cannot be checked", "the old file is damaged: ValueError: wrong table",
@@ -421,7 +427,7 @@ class TestLanguage(TestPage):
                         texts.append(f"{node.func.id}: {text.value}")
                     elif isinstance(text, ast.JoinedStr):
                         said = "".join(x.value if isinstance(x, ast.Constant) else "1" for x in text.values)
-                        texts.append(f"{node.func.id}: " + said.replace("cannot be used: 1", "cannot be used: wrong table").replace("is damaged: 1: 1", "is damaged: ValueError: wrong list").replace("is kept: 1", "is kept: 2 cells are not known"))
+                        texts.append(f"{node.func.id}: " + said.replace("cannot be used: 1", "cannot be used: wrong table").replace("is damaged: 1: 1", "is damaged: ValueError: wrong list").replace("is kept: 1", "is kept: 2 cells are missing, the cause is not known"))
         unread = "NotReplaced: The version 20261228_025244_064727 in use cannot be read, so a new version cannot be compared with it. Please check the files: ValueError: "
         texts += [unread + x for x in ("version.json.gz is missing", "001.json.gz was changed after it was saved", "version 20261228_025244_064727 is gone, its files are not there any more",
                                        "version.json.gz is damaged: BadGzipFile: Not a gzipped file (b'no')")][:3]
@@ -454,8 +460,8 @@ class TestLanguage(TestPage):
         updates.schedule_store().record_run_result(schedule["schedule_id"], status="skipped", error="1 of these tables are already in task 7, which is not finished")
         tasks.change("tasks", {"reason": "RequestFailed: Empty response"}, "id = 1")
         places = {"tasks": ["task-reason-text", "task-tables"], "raw": ["raw-reasons"], "schedules": ["schedules-list"]}
-        chinese = {"task-reason-text": "网站返回了空内容", "task-tables": "网站返回了空内容", "raw-reasons": "个格子无法确认", "schedules-list": "有 1 张表已经在没做完的任务 7 里"}
-        english = {"task-reason-text": "Empty response", "task-tables": "Empty response", "raw-reasons": "cells are not known", "schedules-list": "already in task 7"}
+        chinese = {"task-reason-text": "网站返回了空内容", "task-tables": "网站返回了空内容", "raw-reasons": "个格子应有但缺失，原因无法确认", "schedules-list": "有 1 张表已经在没做完的任务 7 里"}
+        english = {"task-reason-text": "Empty response", "task-tables": "Empty response", "raw-reasons": "cells are missing, the cause is not known", "schedules-list": "already in task 7"}
         for words, other in ((chinese, english), (english, chinese)):
             for route, names in places.items():
                 self.page.go(route)
@@ -498,7 +504,7 @@ class TestTables(TestPage):
         self.assertEqual(self.page.run(table), [["指标", "单位", "2025年"], ["指标a ", "万人", "1.7"], ["指标b ", "万人", "1.7"]])
         self.page.put("raw-filter-input", "")
         self.assertEqual(self.page.text("raw-meta-not-offered"), "0")
-        self.assertIn("个格子无法确认", self.page.text("raw-reasons"))
+        self.assertIn("个格子应有但缺失，原因无法确认", self.page.text("raw-reasons"))
         self.assertIn("说明a", self.page.text("raw-notes"))
         self.page.put("raw-from-select", "2023YY")
         self.page.put("raw-to-select", "2024YY")
@@ -538,6 +544,54 @@ class TestTables(TestPage):
         self.page.click("btn-raw-clear")
         self.page.put("raw-view-select", "rows")
         self.assertIn(f"筛选命中 {2 * 31 * 4} 个数值", self.page.text("raw-pagination-info"))
+
+
+class TestDamagedVersion(TestPage):
+    """
+    The version that the page opens first is damaged. 网页一打开就要看的那个版本坏了。
+    """
+    def test_first_opening(self):
+        # 第一次打开就要写明不完整和原因，不能停在“—”，也不能还说“读取中” / at once "incomplete" and the reason, not "—" and not "loading"
+        self.fetch("t1")
+        table = service.find_table("3:t1")
+        path = table["path"]
+        for content, chinese in ((b"broken", "version.json.gz 已损坏：不是正常的 gzip 文件，内容读不出"),
+                                 (gzip.compress(b"{"), "version.json.gz 已损坏：内容不是正常的 JSON"),
+                                 (gzip.compress(b"x" * 99)[:20], "version.json.gz 已损坏：文件不完整，后面的内容不见了")):
+            (storage.list_versions(table)[0] / storage.LAST_FILE).write_bytes(content)
+            for remembered, status, text in (({}, "不完整", chinese), ({"nbs_lang": "en"}, "Incomplete", "version.json.gz is damaged: ")):
+                with self.subTest(text, status=status):
+                    page = self.open(remembered)
+                    page.go("raw")
+                    self.assertEqual(page.text("raw-meta-complete"), status)
+                    self.assertIn(text, page.text("raw-reasons"))
+                    self.assertNotRegex(page.text("raw-data-table"), "读取中|Loading")
+                    self.assertIn(path, page.toasts())
+                    self.assertNotIn("3:t1", page.toasts())
+                    if status == "不完整":
+                        self.assertIn(f"{path}：保存的文件损坏，不能显示：{chinese}", page.toasts())
+                        self.assertNotRegex(page.toasts(), "is damaged|Error|程序的原文")
+                    else:
+                        self.assertNotRegex(page.toasts().replace(path, ""), "[\u4e00-\u9fff]")
+
+    def test_messages_that_name_a_file(self):
+        # 提示里带的原因也是中文 / the reason inside a message is Chinese too
+        for message in ("Table 3:t1: Conflict: another file with the same time is in the database", "Not in any saved catalog: 3:t1",
+                        "history/x/t1.json.gz is damaged: error: Error -3 while decompressing data: invalid block type",
+                        "ValueError: 001.json.gz is damaged: UnicodeDecodeError: 'utf-8' codec cannot decode", "FileNotFoundError: [Errno 2] No such file", "PermissionError: [Errno 13] x",
+                        "The version 2026 in use cannot be read, so a new version cannot be compared with it. Please check the files: ValueError: version 2026 is gone: "
+                        "the database has a version that was fetched at this time, but its files are not there any more",
+                        "Nobody knows whether the version 2026 was ever finished: version.json.gz is missing and there is no record of it. It may be the one in use, "
+                        "so a new version cannot be compared with it. See the README for what to do with: archive/x/t1/2026",
+                        "Cannot rebuild the index while the version history is damaged: history/x/t1.json.gz is damaged: BadGzipFile: x",
+                        "The list of saved versions cannot be written in /data/history, so nothing is fetched: PermissionError: x",
+                        "12 cells are missing, the cause is not known: the start date of indicator 指标a (a) cannot be read: \"2020/01/01\" and 2 more",
+                        "the end date of indicator 指标a (a) cannot be read: 12345"):
+            with self.subTest(message):
+                said = self.page.run(f"NBS_I18N_UTIL.reason({json.dumps(message)})")
+                self.assertNotRegex(said, "程序的原文|Error|cannot|damaged|missing| is | the ")
+                self.assertRegex(said, "[\u4e00-\u9fff]")
+        self.assertIn('指标“指标a (a)”的结束日期读不懂，原文是 12345', said)
 
 
 class TestAccepting(TestPage):
@@ -654,6 +708,26 @@ class TestAccepting(TestPage):
         self.assertRegex(self.page.toasts(), "已换上新版本，现在用的是 .* 抓到的版本")
         self.assertEqual((self.hidden("refused-card"), self.hidden("refused-loading")), (True, True))
 
+    def test_history_damaged_after_looking(self):
+        # 看过清单以后版本记录坏了：后端有回应，不能说“问不到后端”，也没有换上
+        # the list of versions is damaged after looking: the backend answers, so the page must not say that it does not
+        self.page.go("raw")
+        self.page.click("btn-refused-accept")
+        history = storage.history_file(self.table)
+        good = history.read_bytes()
+        history.write_bytes(b"broken")
+        self.page.click("btn-refused-confirm")
+        said = self.page.toasts()
+        self.assertIn("后端有回应，但说不清现在用的是哪个版本", said)
+        self.assertNotRegex(said, "问不到后端|已换上|undefined")
+        # 写明表名，原因也是中文 / with the name of the table, the reason is Chinese too
+        self.assertIn(f"{self.table['path']}：后端有回应", said)
+        self.assertIn("已损坏：不是正常的 gzip 文件", said)
+        self.assertNotRegex(said, "3:t1|BadGzip|is damaged")
+        self.assertEqual((self.hidden("refused-loading"), self.page.run("$('btn-refused-cancel').disabled")), (True, False))
+        history.write_bytes(good)
+        self.assertEqual((self.in_use(), self.files(self.old)), (self.old, self.old_files))
+
     def test_two_pages_confirm(self):
         # 另一个页面正在换，这个页面又确认一次：被挡回来以后要等那次换完，不能说没有换上
         # another page is switching and this one confirms too: it is turned away, waits for the other one, and never says that nothing was switched
@@ -723,6 +797,18 @@ class TestAccepting(TestPage):
         # 换回来：没回答的确认不会留着 / back again: the open question is gone
         self.page.put("raw-table-select", "3:t1")
         self.assertEqual((self.hidden("refused-card"), self.hidden("refused-confirm")), (False, True))
+
+    def test_refused_by_the_backend(self):
+        # 看过清单以后正在用的版本坏了：后端不接受，提示写明表名，原因是中文 / the version in use is damaged after looking: the message names the table, in Chinese
+        self.page.go("raw")
+        self.page.click("btn-refused-accept")
+        storage.history_file(self.table).unlink()
+        (storage.table_folder(self.table) / self.old / storage.LAST_FILE).write_bytes(b"broken")
+        self.page.click("btn-refused-confirm")
+        said = self.page.toasts()
+        self.assertIn(f"{self.table['path']}：这个版本不能接受：正在用的版本 {self.old} 读不出", said)
+        self.assertIn("version.json.gz 已损坏：不是正常的 gzip 文件", said)
+        self.assertNotRegex(said, "3:t1|cannot be read|Error|BadGzip|程序的原文")
 
     def test_cannot_be_accepted(self):
         folder = storage.all_versions(self.table)[0]

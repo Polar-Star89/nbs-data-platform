@@ -18,7 +18,7 @@ from datetime import datetime
 
 import storage
 from client import RequestFailed
-from completeness import NOT_KNOWN, check_version
+from completeness import NOT_KNOWN, check_version, not_known_text, unreadable_dates
 from config import DATABASES, NATION, PROVINCES
 from fetcher import check_table, get_area, is_blank, is_lost, known_areas, read_indicators
 from index import index_version
@@ -226,7 +226,8 @@ def why_not(table, folder):
         return None if storage.read_decisions(folder)[-1]["decision"] == storage.STARTED else "it was refused before, the table must be fetched again"
     gone, emptied, periods = found["gone"], found["emptied"], found["periods"]
     if not gone and not emptied and not periods:
-        return f"{found['not_known']} cells are not known"
+        dates = unreadable_dates(read_indicators(found["after"][0]))     # 可能是因为日期读不懂，要写明 / maybe a date cannot be read, then name it
+        return not_known_text(found["not_known"]) + (f": {dates[0]}" if dates else "") + (f" and {len(dates) - 1} more" if len(dates) > 1 else "")
     parts = [f"{len(gone)} old cells are missing"] if gone else []
     if periods:
         parts.append(f"{len(periods)} whole periods are gone ({periods[0]} to {periods[-1]})")

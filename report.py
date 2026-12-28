@@ -24,6 +24,9 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 # 报告结构版本号 / Report schema version
 SCHEMA_VERSION = "1.0"
+# 保存的表里没有的格子：早期网站没提供、已停更或超出声明范围、应有但缺失
+# cells that are not in the saved table: before the website begins, outside the declared range, or missing
+NOT_THERE = ("not_offered_cells", "outside_cells", "missing_cells")
 
 # 合法的完整性状态枚举 / Allowed completeness states
 VALID_COMPLETENESS: Tuple[str, ...] = (
@@ -308,7 +311,8 @@ def _normalize_result_entry(entry: Any, idx: int) -> Dict[str, Any]:
         else _require_non_negative_int(elapsed_ms_raw, f"{prefix}.elapsed_ms")
     )
 
-    not_offered = _require_non_negative_int(entry.get("not_offered_cells", 0), f"{prefix}.not_offered_cells")
+    # 保存的表里没有的格子分三种，旧报告没有后两种 / three kinds of cells that are not there, old reports only have the first
+    not_there = {key: _require_non_negative_int(entry.get(key, 0), f"{prefix}.{key}") for key in NOT_THERE}
 
     return {
         "db_id": db_id,
@@ -326,7 +330,7 @@ def _normalize_result_entry(entry: Any, idx: int) -> Dict[str, Any]:
         "accepted_losses": accepted_losses,
         "accepted_blank_losses": accepted_blank_losses,
         "accepted_records": accepted_records,
-        "not_offered_cells": not_offered,
+        **not_there,
         "elapsed_ms": elapsed_ms,
         "result_present": True,
     }
@@ -350,7 +354,7 @@ def _build_missing_result_row(target: Mapping[str, str]) -> Dict[str, Any]:
         "accepted_losses": [],
         "accepted_blank_losses": [],
         "accepted_records": [],
-        "not_offered_cells": 0,
+        **dict.fromkeys(NOT_THERE, 0),
         "elapsed_ms": None,
         "result_present": False,
     }
@@ -627,6 +631,12 @@ def build_batch_report(
         # 比网站最早的期间还早的格子，单独列出，不算数值也不算空值 / cells before the first period of the website, listed apart from values and blanks
         "not_offered_table_count": sum(1 for r in table_results if r["not_offered_cells"] > 0),
         "not_offered_cell_count": sum(r["not_offered_cells"] for r in table_results),
+        # 已停更或超出声明范围，也有解释 / outside the range that the website declares, this is explained too
+        "outside_table_count": sum(1 for r in table_results if r["outside_cells"] > 0),
+        "outside_cell_count": sum(r["outside_cells"] for r in table_results),
+        # 应有但缺失，这样的表不会是 complete / these should be there, such a table is never complete
+        "missing_table_count": sum(1 for r in table_results if r["missing_cells"] > 0),
+        "missing_cell_count": sum(r["missing_cells"] for r in table_results),
         "excluded_unselected_count": len(excluded_unselected),
         "duplicate_target_count": duplicate_target_count,
         "coverage_rate": coverage_rate,
@@ -812,6 +822,8 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
             ("用户接受的缺失，原本没有数值的格子 (`accepted_blank_loss_count`)", summary.get("accepted_blank_loss_count", 0)),
             ("网站没有提供更早期间的表数 (`not_offered_table_count`)", summary.get("not_offered_table_count", 0)),
             ("网站没有提供的更早格子数 (`not_offered_cell_count`)", summary.get("not_offered_cell_count", 0)),
+            ("已停更或超出声明范围的格子数 (`outside_cell_count`)", summary.get("outside_cell_count", 0)),
+            ("应有但缺失的格子数 (`missing_cell_count`)", summary.get("missing_cell_count", 0)),
             ("已排除未选中结果 (`excluded_unselected_count`)", summary["excluded_unselected_count"]),
             ("覆盖率 (`coverage_rate`)", _format_coverage(summary["coverage_rate"], lang)),
             ("本批次通过 (`passed`)", _format_gate_verdict(batch_passed, lang)),
@@ -822,10 +834,10 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
         lines.append("")
         lines.append("## 目标表明细")
         lines.append("")
-        lines.append("| 数据库 | 表ID | 原始表名 | 版本 | 复用 | 网络请求数 | 完整性 | 原因与说明 | 网站没有提供的格子 | 重试 | 未解释差异 | 耗时(ms) |")
-        lines.append("| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | --- | --- | ---: |")
+        lines.append("| 数据库 | 表ID | 原始表名 | 版本 | 复用 | 网络请求数 | 完整性 | 原因与说明 | 网站没有提供的格子 | 已停更或超出声明范围的格子 | 应有但缺失的格子 | 重试 | 未解释差异 | 耗时(ms) |")
+        lines.append("| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: | --- | --- | ---: |")
         if not table_results:
-            lines.append("| - | - | - | - | - | - | - | - | - | - | - | - |")
+            lines.append("| - | - | - | - | - | - | - | - | - | - | - | - | - | - |")
         else:
             for row in table_results:
                 retry_text = _format_bool_label(bool(row["retried"]), lang)
@@ -833,7 +845,7 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
                     retry_text += "（成功）" if row["retry_succeeded"] else "（失败）"
                 elapsed_text = "-" if row["elapsed_ms"] is None else str(row["elapsed_ms"])
                 lines.append(
-                    "| {db_id} | {table_id} | {name} | {version} | {reused} | {reqs} | {comp} | {reason} | {early} | {retry} | {diff} | {elapsed} |".format(
+                    "| {db_id} | {table_id} | {name} | {version} | {reused} | {reqs} | {comp} | {reason} | {early} | {outside} | {missing} | {retry} | {diff} | {elapsed} |".format(
                         db_id=_escape_md_cell(row["db_id"]),
                         table_id=_escape_md_cell(row["table_id"]),
                         name=_escape_md_cell(row["name"]),
@@ -843,6 +855,8 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
                         comp=_escape_md_cell(row["completeness"]),
                         reason=_escape_md_cell(row["failure_reason"]),
                         early=row.get("not_offered_cells", 0),
+                        outside=row.get("outside_cells", 0),
+                        missing=row.get("missing_cells", 0),
                         retry=retry_text,
                         diff=_format_diff_cell(row["unexplained_diff"]),
                         elapsed=elapsed_text,
@@ -921,6 +935,8 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
             ("Losses accepted by the user, cells without a value (`accepted_blank_loss_count`)", summary.get("accepted_blank_loss_count", 0)),
             ("Tables without earlier periods at the website (`not_offered_table_count`)", summary.get("not_offered_table_count", 0)),
             ("Earlier cells not offered by the website (`not_offered_cell_count`)", summary.get("not_offered_cell_count", 0)),
+            ("Cells outside the declared range, the indicator begins later or has ended (`outside_cell_count`)", summary.get("outside_cell_count", 0)),
+            ("Cells that should be there but are missing (`missing_cell_count`)", summary.get("missing_cell_count", 0)),
             ("Excluded unselected results (`excluded_unselected_count`)", summary["excluded_unselected_count"]),
             ("Coverage rate (`coverage_rate`)", _format_coverage(summary["coverage_rate"], lang)),
             ("Batch passed (`passed`)", _format_gate_verdict(batch_passed, lang)),
@@ -931,10 +947,10 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
         lines.append("")
         lines.append("## Target Table Details")
         lines.append("")
-        lines.append("| DB | Table ID | Raw Name | Version | Reused | Requests | Completeness | Reasons and Notes | Not Offered | Retried | Unexplained Diff | Elapsed (ms) |")
-        lines.append("| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | --- | --- | ---: |")
+        lines.append("| DB | Table ID | Raw Name | Version | Reused | Requests | Completeness | Reasons and Notes | Not Offered | Outside Declared Range | Missing | Retried | Unexplained Diff | Elapsed (ms) |")
+        lines.append("| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: | --- | --- | ---: |")
         if not table_results:
-            lines.append("| - | - | - | - | - | - | - | - | - | - | - | - |")
+            lines.append("| - | - | - | - | - | - | - | - | - | - | - | - | - | - |")
         else:
             for row in table_results:
                 retry_text = _format_bool_label(bool(row["retried"]), lang)
@@ -942,7 +958,7 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
                     retry_text += " (ok)" if row["retry_succeeded"] else " (failed)"
                 elapsed_text = "-" if row["elapsed_ms"] is None else str(row["elapsed_ms"])
                 lines.append(
-                    "| {db_id} | {table_id} | {name} | {version} | {reused} | {reqs} | {comp} | {reason} | {early} | {retry} | {diff} | {elapsed} |".format(
+                    "| {db_id} | {table_id} | {name} | {version} | {reused} | {reqs} | {comp} | {reason} | {early} | {outside} | {missing} | {retry} | {diff} | {elapsed} |".format(
                         db_id=_escape_md_cell(row["db_id"]),
                         table_id=_escape_md_cell(row["table_id"]),
                         name=_escape_md_cell(row["name"]),
@@ -952,6 +968,8 @@ def render_markdown(report: Mapping[str, Any], lang: str = "zh") -> str:
                         comp=_escape_md_cell(row["completeness"]),
                         reason=_escape_md_cell(row["failure_reason"]),
                         early=row.get("not_offered_cells", 0),
+                        outside=row.get("outside_cells", 0),
+                        missing=row.get("missing_cells", 0),
                         retry=retry_text,
                         diff=_format_diff_cell(row["unexplained_diff"]),
                         elapsed=elapsed_text,

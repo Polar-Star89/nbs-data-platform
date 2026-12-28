@@ -1,6 +1,7 @@
 /**
  * 网页和本机后端 server.py 之间的全部请求 / Every request from the page to the backend server.py on this computer
  * 出错时抛出 {code, field, message}，code 固定不变 / An error is {code, field, message}, the code never changes
+ * 关于一张表的请求出错时还有 table，是表的编号，提示里要写出表名 / if the request was about one table, table is its key, the message names it
  */
 (function () {
   "use strict";
@@ -19,7 +20,10 @@
     } catch (_err) {
       throw { code: "NETWORK", field: null, message: "The backend does not answer" };
     }
-    if (answer.error) throw answer.error;
+    if (answer.error) {
+      const about = /^\/api\/tables\/([^/?]+)/.exec(path);
+      throw { ...answer.error, table: about ? decodeURIComponent(about[1]) : null };
+    }
     return answer.data;
   }
 

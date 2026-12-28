@@ -161,6 +161,14 @@ def written_number(value):
     return Decimal(found[1]) if found else None
 
 
+def has_number(value):
+    """
+    Is there a number in it, also written in another way or as a range like "12-15"? "--", "…" and "暂无" have none.
+    里面有没有数值？其他写法和“12-15”这样的范围也算。“--”“…”“暂无”都没有数值。
+    """
+    return is_number(value) or written_number(value) is not None or isinstance(value, str) and any(c.isdigit() for c in value)
+
+
 def is_lost(before, now):
     """
     Is the value gone? A number became empty, "--" or another text, or a text became empty.
@@ -298,28 +306,6 @@ def first_period(batch):
     return min((p["code"] for p in batch if any(not is_blank(v["value"]) for v in p["values"])), default=None)
 
 
-def find_gaps(table, results, year):
-    """
-    Which whole periods are missing in the middle or at the end?
-    year: the year when the table was fetched.
-    Only report them. Nothing is filled in.
-    """
-    starts = [first_period(batch) for batch in results]
-    if not any(starts):
-        return []
-    first = min(s for s in starts if s)
-    gaps = set()
-    for batch, start in zip(results, starts):
-        seen = {p["code"] for p in batch}
-        empty = {p["code"] for p in batch if not p["values"]}
-        for code in all_periods(table["code"], year):
-            if code >= first and code not in seen:
-                gaps.add(code)      # 整期没有返回
-            elif start and code >= start and code in empty:
-                gaps.add(code)      # 返回了期间，但里面什么都没有
-    return sorted(gaps)
-
-
 def known_areas(table):
     """
     Every indicator should have all of these areas in one period
@@ -336,42 +322,6 @@ def find_covered(table, results):
     areas = known_areas(table)
     return {(p["code"], v["_id"], get_area(v)) for batch in results for p in batch for v in p["values"]
             if get_area(v) in areas}
-
-
-def find_incomplete(table, results):
-    """
-    The period is there, but an indicator or some areas are missing.
-    Return a list of (period, indicator id, how many areas we got).
-    """
-    got = Counter((code, i) for code, i, _ in find_covered(table, results))
-    found = []
-    for batch in results:
-        start = first_period(batch)
-        ids = {v["_id"] for p in batch for v in p["values"]}
-        # 表开始之前的空值可以没有地区，不用检查
-        codes = {p["code"] for p in batch if p["values"] and start and p["code"] >= start}
-        found += [(code, i, got[code, i]) for code in codes for i in ids
-                  if got[code, i] < len(known_areas(table))]
-    return sorted(found)
-
-
-def find_missing_cells(table, indicators, results, year):
-    """
-    Every single (period, indicator, area) that the source did not return
-    """
-    ids = [x["_id"] for x in indicators]
-    parts = [(code, i) for code in find_gaps(table, results, year) for i in ids]
-    parts += [(code, i) for code, i, _ in find_incomplete(table, results)]
-    return {(code, i, area) for code, i in parts for area in known_areas(table)} - find_covered(table, results)
-
-
-def describe_missing(table, results, year):
-    """
-    Everything that is missing, as short texts
-    """
-    return find_gaps(table, results, year) + [
-        f"{code} {indicator_id} ({got} of {len(known_areas(table))} areas)"
-        for code, indicator_id, got in find_incomplete(table, results)]
 
 
 def check_table(table, indicators, results, year=None):

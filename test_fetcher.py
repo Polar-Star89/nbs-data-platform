@@ -24,7 +24,7 @@ import storage
 import tasks
 from client import RequestFailed, StopCrawling
 from config import DATABASES, PROVINCES
-from fetcher import fetch_table, find_gaps, find_incomplete, read_number, to_number
+from fetcher import fetch_table, read_number, to_number
 
 NATIONAL = {"id": "t1", "path": "national", "code": "3", "root_id": "r1"}
 PROVINCE = {"id": "t1", "path": "province", "code": "4", "root_id": "r1"}
@@ -163,15 +163,6 @@ class TestFetch(FakeWebsite):
         self.assertEqual(data, ["12.5", "1e5", "1e-400", 9007199254740993, 7])
         self.assertEqual([to_number(x) for x in data], [12.5, None, None, None, 7])
 
-    def test_incomplete_periods(self):
-        a, b = value(), value(_id="b")
-        batch = [period(a, b), period(a, code="2024YY"), period(a, b, code="2023YY")]
-        self.assertEqual(find_incomplete(NATIONAL, [batch]), [("2024YY", "b", 0)])
-        batch[1]["values"].append(value("", _id="b"))       # 明确给了空值，不算缺
-        self.assertEqual(find_incomplete(NATIONAL, [batch]), [])
-        beijing = value(da=None, areaCode="110000000000")   # 分省只返回 1 个省
-        self.assertEqual(find_incomplete(PROVINCE, [[period(beijing, code="202501MM")]]), [("202501MM", "a", 1)])
-
     def test_empty_period_before_the_table_starts(self):
         batch = [period(value(), code="2025YY"), period(code="2024YY")]
         self.assertEqual(len(self.fetch(indicators("a"), ok(batch))[1]), 1)
@@ -251,21 +242,6 @@ class TestFetch(FakeWebsite):
     def test_same_area_in_both_fields(self):
         _, results = self.fetch(indicators("a"), ok([period(value(areaCode="000000000000"))]))
         self.assertEqual(len(results), 1)
-
-    def test_gaps_are_reported(self):
-        def gaps(*batch, year=2025):
-            return find_gaps(NATIONAL, [list(batch)], year)
-        y25, y24, y23, y22 = (period(value(), code=f"{y}YY") for y in (2025, 2024, 2023, 2022))
-        self.assertEqual(gaps(y25, y24, y23), [])
-        self.assertEqual(gaps(y25, y22), ["2023YY", "2024YY"])                      # 整期没有返回
-        self.assertEqual(gaps(y25, period(code="2024YY"), y23), ["2024YY"])         # 返回了但是空的
-        self.assertEqual(gaps(y24, y23), ["2025YY"])                                # 最新一期没有返回
-        self.assertEqual(gaps(y25, y24, period(code="2023YY"), y22, period(code="2021YY")), ["2023YY"])
-        # 合法的历史空期：表开始之前，或者网站明确给了空值
-        self.assertEqual(gaps(y25, y24, period(code="2023YY"), period(code="2022YY")), [])
-        self.assertEqual(gaps(y25, period(value(""), code="2024YY"), y23), [])
-        # 第二个响应少了较早的一期
-        self.assertEqual(find_gaps(NATIONAL, [[y25, y24], [y25]], 2025), ["2024YY"])
 
     def test_missing_indicator_fails(self):
         with self.assertRaises(RequestFailed):

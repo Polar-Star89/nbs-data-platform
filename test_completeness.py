@@ -8,6 +8,7 @@ import io
 import json
 import sqlite3
 import unittest
+from collections import Counter
 from datetime import datetime
 from unittest.mock import patch
 
@@ -27,6 +28,7 @@ from test_fetcher import NATIONAL, PROVINCE, forget, save_old
 from test_samples import READY, TABLES
 from test_storage import INDICATORS, FakeTables, text_of, values
 
+BAD_DATES = ("not-a-date", "2020/01/01", "2020-13-01", " ", "0001-01-01 00:00:00", 12345, 0, True, ["2020-01-01"])
 NOW = "2026-05-10T12:00:00"         # 假设的抓取时间 / the time of fetching in these tests
 YEARS = all_periods("3", 2026)
 EVIDENCE = storage.DATA / "evidence" / "early_periods"
@@ -73,7 +75,51 @@ class TestCells(unittest.TestCase):
         self.assertEqual(cells(NATIONAL, {"2025YY": "1", "2024YY": ""}, {"daterange_sdate": "2020-01-01 00:00:00"})[0][NOT_KNOWN], 4)
         # 写了结束时间 / and the end
         end = {"daterange_sdate": "2026-01-01 00:00:00", "daterange_edate": "2026-02-28 00:00:00"}
-        self.assertEqual(cells(table, {"202601MM": "1", "202602MM": "1"}, end)[0], {VALUE: 2, OUTSIDE: before + 1})
+        counts, unknown = cells(table, {"202601MM": "1", "202602MM": "1"}, end)
+        self.assertEqual(counts, {VALUE: 2, OUTSIDE: before - 2, NOT_KNOWN: 2, NOT_DUE: 1})
+        self.assertEqual({x[3] for x in unknown}, {completeness.LAST_YEAR})
+
+    def test_end_is_only_a_year(self):
+        # 网站写 2025-01-01，意思是 2025 年：这一年缺的月份、季度说不清，以后的才算停更
+        # the website writes 2025-01-01 and means the year: a lost month or quarter of this year is not known, only later ones are after the end
+        for code, last, lost in (("1", "202512MM", ["202502MM", "202511MM", "202512MM"]), ("2", "202504SS", ["202502SS", "202504SS"])):
+            table = {**NATIONAL, "code": code}
+            dates = {"daterange_sdate": "2024-01-01 00:00:00", "daterange_edate": "2025-01-01 00:00:00"}
+            full = {p: "1" for p in all_periods(code, 2025) if p >= "2024"}
+            after = len([p for p in all_periods(code, 2026) if last < p <= completeness.period_of(code, datetime.fromisoformat(NOW))])
+            with self.subTest(code):
+                counts, unknown = cells(table, full, dates)
+                self.assertEqual((unknown, NOT_KNOWN in counts), ([], False))
+                self.assertEqual(counts[OUTSIDE], len([p for p in all_periods(code, 2023)]) + after)
+                counts, unknown = cells(table, {p: x for p, x in full.items() if p not in lost}, dates)
+                self.assertEqual([x[1:] for x in unknown], [(p, 1, completeness.LAST_YEAR) for p in lost])
+                self.assertEqual(counts[OUTSIDE], len([p for p in all_periods(code, 2023)]) + after)
+                # 结束那年的第一期本来就在范围里，缺了是普通的缺 / the first period of this year was always inside
+                first = next(p for p in full if p[:4] == "2025" and p[4:6] == "01")
+                self.assertEqual(cells(table, {p: x for p, x in full.items() if p != first}, dates)[1][0][3], completeness.LOST)
+
+    def test_dates_that_cannot_be_read(self):
+        # 日期读不懂：不能抛错，也不能拿它当依据，缺的格子写明是哪个指标、原文是什么
+        # a date that cannot be read is no error and proves nothing, a lost cell names the indicator and what was written
+        table = {**NATIONAL, "code": "1"}
+        months = {"202604MM": "1", "202603MM": "1"}
+        nothing = cells(table, months)
+        for field, name in (("daterange_sdate", "start"), ("daterange_edate", "end")):
+            for wrong in BAD_DATES:
+                with self.subTest(field, wrong=wrong):
+                    counts, unknown = cells(table, months, {field: wrong})
+                    self.assertEqual(counts, nothing[0])
+                    text = f"the {name} date of indicator 指标a (a) cannot be read: {json.dumps(wrong, ensure_ascii=False)}"
+                    self.assertEqual({x[3] for x in unknown}, {text})
+                    self.assertEqual(completeness.unreadable_dates([{**INDICATORS[0], field: wrong}]), [text])
+            # 没写日期的照旧，写法不同但读得懂的也照旧 / nothing written and other good dates: as before
+            for fine in (None, "", "2026-01-01", "20260101", "2026-01-01T12:30:00"):
+                self.assertEqual(completeness.unreadable_dates([{**INDICATORS[0], field: fine}]), [])
+            self.assertEqual(cells(table, months, {field: None}), nothing)
+            self.assertEqual(cells(table, months, {field: ""}), nothing)
+        # 另一个日期读得懂，照样有用 / the other date still counts
+        counts, _ = cells(table, months, {"daterange_sdate": "2026-02-01 00:00:00", "daterange_edate": "2020/01/01"})
+        self.assertEqual((counts[NOT_KNOWN], counts[OUTSIDE]), (1, len(all_periods("1", 2025)) + 1))
 
     def test_lost_areas(self):
         def change(batch):
@@ -105,6 +151,70 @@ class TestCells(unittest.TestCase):
         day = datetime(2026, 5, 10)
         self.assertEqual([completeness.period_of(c, day) for c in "321654"],
                          ["2026YY", "202602SS", "202605MM"] * 2)
+
+
+class TestMissing(unittest.TestCase):
+    """
+    The list for missing_parts in the database. 给数据库 missing_parts 用的清单。
+    """
+    def doc(self, *batches, table=NATIONAL, more=None, time="2025-06-01T00:00:00"):
+        """batches: 每个响应的 {期间: 原文} / the texts of each response"""
+        ids = "ab"[:max(len(batches), 1)]
+        return {"table": table, "fetched_at": time, "indicators": [{**INDICATORS[0], "_id": i, **(more or {})} for i in ids],
+                "results": [values(table, i, texts) for i, texts in zip(ids, batches)]}
+
+    def missing(self, *batches, start="2021", **more):
+        """只看 start 以后的 / only what is after start"""
+        doc = self.doc(*batches, more={"daterange_sdate": f"{start}-01-01 00:00:00"}, **more)
+        with patch.object(completeness, "split_indicators", side_effect=lambda table, x: [[i] for i in x]):
+            return [(p, i) for p, i, _, kind in completeness.find_missing(doc) if kind == NOT_KNOWN]
+
+    def test_lost_periods(self):
+        y21, y22, y23, y24, y25 = ({f"{y}YY": "1"} for y in range(2021, 2026))
+        self.assertEqual(self.missing({**y25, **y24, **y23}, start="2023"), [])
+        self.assertEqual(self.missing({**y25, **y22}, start="2022"), [("2023YY", "a"), ("2024YY", "a")])
+        self.assertEqual(self.missing({**y25, "2024YY": "", **y23}, start="2023"), [])            # 网站明确给了空值 / the website said that it is empty
+        # 第二个响应少了较早的一期 / the second response has lost an earlier period
+        self.assertEqual(self.missing({**y25, **y24}, y25, start="2024"), [("2024YY", "b")])
+        # 网站没有写开始时间：更早的也不能悄悄放过 / the website wrote no start: earlier ones are listed too
+        doc = self.doc({**y25, **y24})
+        self.assertEqual(len(completeness.find_missing(doc)), 2024 - 1948)
+        # 期间在、里面什么都没有，也算缺 / the period is there, but nothing is in it
+        doc = self.doc({**y25, **y24, **y21}, more={"daterange_sdate": "2021-01-01 00:00:00"})
+        doc["results"][0] += [{"code": "2023YY", "values": []}, {"code": "2022YY", "values": []}]
+        self.assertEqual([x[0] for x in completeness.find_missing(doc)], ["2022YY", "2023YY"])
+
+    def test_lost_areas(self):
+        # 4 月是抓取时最后结束的一期 / April was the last month that was over when it was fetched
+        doc = self.doc({p: "1" for p in ("202503MM", "202504MM")}, table=PROVINCE, more={"daterange_sdate": "2025-03-01 00:00:00"}, time="2025-05-10T00:00:00")
+        self.assertEqual({(x[0], x[3]) for x in completeness.find_missing(doc)}, {("202505MM", NOT_DUE)})
+        rows = doc["results"][0][1]["values"]
+        del rows[1:]                # 只返回 1 个省 / only one province
+        lost = [x for x in completeness.find_missing(doc) if x[3] == NOT_KNOWN]
+        self.assertEqual((len(lost), {x[0] for x in lost}), (30, {"202504MM"}))
+        self.assertEqual(completeness.describe_missing(doc, lost), ["202504MM a (1 of 31 areas)"])
+
+    def test_every_response_has_its_own_time(self):
+        # 抓到一半跨了月：前一个响应抓取时 5 月还没结束，后一个抓取时已经结束
+        # a new month begins while a table is fetched: May was not over for the first response, but it was over for the second
+        month = {"202504MM": "1"}
+        doc = self.doc(month, month, table={**NATIONAL, "code": "1"}, more={"daterange_sdate": "2025-04-01 00:00:00"}, time="2025-06-01T00:00:01")
+        doc["times"] = ["2025-05-31T23:59:59", "2025-06-01T00:00:01"]
+        with patch.object(completeness, "split_indicators", side_effect=lambda table, x: [[i] for i in x]):
+            found = completeness.find_missing(doc)
+        self.assertEqual([(p, i, kind) for p, i, _, kind in found], [("202505MM", "a", NOT_DUE), ("202505MM", "b", NOT_KNOWN), ("202506MM", "b", NOT_DUE)])
+
+    @unittest.skipUnless(READY, "the 8 sample files are not in data/")
+    def test_same_as_the_check(self):
+        # 真实的表：入库清单里的每一格，在完整性检查里是同一种说法 / real tables: every listed cell has the same kind in the check
+        for table in TABLES:
+            with self.subTest(table["path"]):
+                doc = storage.load(table)
+                listed = Counter(kind for *_, kind in completeness.find_missing(doc))
+                cells_now = completeness.in_use(completeness.check_saved(table))["cells"]
+                self.assertEqual(listed[NOT_KNOWN], cells_now.get(NOT_KNOWN, 0))
+                self.assertLessEqual(listed[OUTSIDE], cells_now.get(OUTSIDE, 0))
+                self.assertNotIn(NOT_OFFERED, listed)
 
 
 class TestFirstYear(FakeTables):
@@ -414,6 +524,77 @@ class TestNotLess(FakeTables):
         self.request.side_effect = answer
         report = completeness.check_version(NATIONAL, self.collect())
         self.assertEqual((report["status"], report["reasons"]), (UNKNOWN, ["the website did not say how many indicators there are"]))
+
+
+class TestUnreadableDates(FakeTables):
+    """
+    The website writes a date that nobody can read: this table is not known to be complete, and nothing else stops
+    网站写了读不懂的日期：只有这张表无法确认，别的都不停。
+    """
+    def setUp(self):
+        super().setUp()
+        self.texts = {p: "1" for p in all_periods("3", datetime.now().year)}
+        self.date, real = {}, self.answer
+
+        def answer(method, url, params=None, json=None, **more):
+            r = real(method, url, params, json, **more)
+            if params and params.get("cid") in self.date:
+                r._content = text_of({"list": [{**INDICATORS[0], **self.date[params["cid"]]}, *INDICATORS[1:]], "total": len(INDICATORS)}).encode()
+            elif json and json["cid"] != NATIONAL["id"]:
+                r._content = text_of(values({**NATIONAL, "id": json["cid"]}, json["indicatorIds"], self.texts)).encode()
+            return r
+        self.request.side_effect = answer
+
+    def test_complete_cells_are_not_enough(self):
+        # 每一格都在也只能是无法确认，不管哪个日期 / unknown even if every cell is there
+        for wrong in BAD_DATES:
+            self.date = {NATIONAL["id"]: {"daterange_edate": wrong}}
+            with self.subTest(wrong=wrong):
+                folder = self.collect(refresh=True)
+                report = completeness.check_version(NATIONAL, folder)
+                self.assertEqual((report["status"], report["cells"].get(NOT_KNOWN)), (UNKNOWN, None))
+                self.assertEqual(report["reasons"], [f"the end date of indicator 指标a (a) cannot be read: {json.dumps(wrong, ensure_ascii=False)}"])
+
+    def test_old_file(self):
+        save_old(NATIONAL, [{**INDICATORS[0], "daterange_sdate": "2020-13-01"}, *INDICATORS[1:]], [values(NATIONAL, "ab", self.texts)])
+        report = completeness.in_use(completeness.check_saved(NATIONAL))
+        self.assertEqual(report["status"], UNKNOWN)
+        self.assertIn('the start date of indicator 指标a (a) cannot be read: "2020-13-01"', report["reasons"])
+
+    def test_other_tables_go_on(self):
+        # 一张表的日期坏了，任务照样做完，后面的表照常 / the task goes on to the end, the next table is complete
+        other = {**NATIONAL, "id": "t9"}
+        self.date = {NATIONAL["id"]: {"daterange_edate": "2020/01/01"}}
+        task = tasks.create_task([NATIONAL, other])
+        self.assertEqual(tasks.run_task(task), 0)
+        self.assertEqual([t["status"] for t in tasks.get_task(task)["tables"]], [tasks.DONE] * 2)
+        found = [completeness.in_use(completeness.check_saved(t))["status"] for t in (NATIONAL, other)]
+        self.assertEqual(found, [UNKNOWN, COMPLETE])
+
+    def test_refused_version_names_the_date(self):
+        # 以前靠日期说明的格子说不清了：不换上，失败原因写明日期原文 / cells that the date explained are not known now: not used, the reason names the date
+        self.texts = {p: "1" for p in self.texts if p >= "2020"}
+        good = {"daterange_sdate": "2020-01-01 00:00:00"}
+        both = [{**x, **good} for x in INDICATORS]
+        self.lists(both)
+        first = self.collect()
+        self.assertEqual(completeness.check_version(NATIONAL, first)["status"], COMPLETE)
+        for number, end in ((1, ""), (2, " and 1 more")):
+            self.lists([{**x, "daterange_sdate": "2020/01/01"} if i < number else x for i, x in enumerate(both)])
+            task = tasks.create_task([NATIONAL], True)
+            tasks.run_task(task)
+            reason = tasks.get_task(task)["tables"][0]["reason"]
+            self.assertRegex(reason, r'cells are missing, the cause is not known: the start date of indicator 指标a \(a\) cannot be read: "2020/01/01"' + end + "$")
+            self.assertEqual(storage.load_good(NATIONAL)[0]["version"], first.name)
+
+    def lists(self, indicators):
+        """之后网站返回这份指标清单 / from now on the website sends this list"""
+        def answer(method, url, params=None, json=None, **more):
+            r = self.answer(method, url, params, json, **more)
+            if params:
+                r._content = text_of({"list": indicators, "total": len(indicators)}).encode()
+            return r
+        self.request.side_effect = answer
 
 
 class TestVersionsAreChecked(FakeTables):

@@ -19,8 +19,9 @@ from datetime import datetime
 
 from catalog import saved_tables
 from clean import clean_table, parse_period, units_to_check
+from completeness import describe_missing, find_missing
 from config import DB_FILE, NATION, PROVINCES
-from fetcher import describe_missing, find_covered, find_missing_cells, known_areas
+from fetcher import find_covered, known_areas
 from progress import log
 from storage import get_digest, keep_conflict, load_checked
 
@@ -57,9 +58,11 @@ TABLES = {
     "problems": """
         source TEXT, table_id TEXT, indicator_id TEXT, area TEXT, period TEXT,
         raw_value TEXT, reason TEXT, fetched_at TEXT""",
-    # 来源没有返回的位置，一个指标、一个地区、一期占一行，补上一个就去掉一个
+    # 来源没有返回的位置，一个指标、一个地区、一期占一行，补上一个就去掉一个。
+    # reason 是 completeness.py 里的说法：已停更或超出声明范围、还没到期、应有但缺失
+    # one row for each cell that the website did not return. reason is one of the kinds in completeness.py
     "missing_parts": """
-        source TEXT, table_id TEXT, period TEXT, indicator_id TEXT, area TEXT,
+        source TEXT, table_id TEXT, period TEXT, indicator_id TEXT, area TEXT, reason TEXT,
         PRIMARY KEY (source, table_id, period, indicator_id, area)""",
 }
 
@@ -76,6 +79,15 @@ class Conflict(ValueError):
     """
 
 
+def needs_reason(conn):
+    """
+    Did an older program make missing_parts, without the last column reason? Everything else must be the same.
+    missing_parts 是不是旧程序建的，只少最后一列 reason？其他都要一样。
+    """
+    columns = [row[1:] for row in conn.execute("PRAGMA table_info(missing_parts)")]
+    return columns == [(name, "TEXT", 0, None, key) for key, name in enumerate(("source", "table_id", "period", "indicator_id", "area"), 1)]
+
+
 def check_structure(conn, complete=False):
     """
     Stop if the database was made by another version. Nothing is changed.
@@ -90,7 +102,7 @@ def check_structure(conn, complete=False):
                     for c in (conn, model))
         if not old[0]:
             missing.append(name)
-        elif old != new:
+        elif old != new and not (name == "missing_parts" and needs_reason(conn)):
             model.close()
             raise WrongDatabase(f"Table {name} has an old structure. Nothing was changed. "
                                 "Please move the old database file away, then run again.")
@@ -105,6 +117,8 @@ def create_tables(conn):
     Create the tables if they do not exist, and fill in the area names
     """
     check_structure(conn)
+    if needs_reason(conn):      # 只加一列，原有的行都不动，原因在下次导入时填上 / only one more column, the reasons are filled in by the next import
+        conn.execute("ALTER TABLE missing_parts ADD COLUMN reason TEXT")
     for name, columns in TABLES.items():
         conn.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns})")
     # 名单来自 config.py，重复运行结果一样
@@ -164,18 +178,20 @@ def make_status(doc, data, partial):
 
 def save_missing(conn, table, doc, partial):
     """
-    Remember which parts the source did not return
+    Remember which parts the source did not return, and why. Return them, or [] for a partial file.
+    记下来源没有返回哪些格子、为什么，并返回这份清单。局部文件返回 []。
     """
     if partial:
         # 局部更新：这次返回了哪些就去掉哪些，分几次补齐也可以
         conn.executemany("DELETE FROM missing_parts WHERE source = ? AND table_id = ? "
                          "AND period = ? AND indicator_id = ? AND area = ?",
                          [(*table, *cell) for cell in find_covered(doc["table"], doc["results"])])
-        return
+        return []
     # 整表：按现在的指标清单重新记录，已退出的指标不再算缺
-    cells = find_missing_cells(doc["table"], doc["indicators"], doc["results"], int(doc["fetched_at"][:4]))
+    cells = find_missing(doc)
     conn.execute("DELETE FROM missing_parts WHERE source = ? AND table_id = ?", table)
-    conn.executemany("INSERT INTO missing_parts VALUES (?, ?, ?, ?, ?)", [(*table, *cell) for cell in cells])
+    conn.executemany("INSERT INTO missing_parts VALUES (?, ?, ?, ?, ?, ?)", [(*table, *cell) for cell in cells])
+    return cells
 
 
 def check_saved(conn, table, data, fetched_at, partial):
@@ -255,11 +271,11 @@ def save_table(conn, doc, partial=False):
                           json.dumps(p["value"], ensure_ascii=False), p["reason"], fetched_at))
         conn.executemany("INSERT INTO problems VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
                          [(*table, *key, "empty value without area", fetched_at) for key in no_area])
-        save_missing(conn, table, doc, partial)
+        cells = save_missing(conn, table, doc, partial)
         check_saved(conn, table, data, fetched_at, partial)
     if partial:
         return data, [f"{code} {i} (empty value without area)" for i, _, code in no_area]
-    return data, describe_missing(doc["table"], doc["results"], int(fetched_at[:4]))
+    return data, describe_missing(doc, cells)
 
 
 def import_table(conn, doc):
@@ -283,13 +299,21 @@ def import_table(conn, doc):
         log("Check the unit:", text)
     if missing:
         log(f"{len(missing)} missing parts ({', '.join(missing[:5])}):", path)
+    # 每种没有返回的格子各有几个，说法和完整性检查一样 / how many cells of each kind were not returned, in the words of completeness.py
+    for reason, number in conn.execute("SELECT reason, COUNT(*) FROM missing_parts WHERE source = ? AND table_id = ? GROUP BY reason",
+                                       (doc["table"]["code"], doc["table"]["id"])):
+        log(f"    {number} cells were not returned: {reason}")
     return True
 
 
 def is_imported(conn, doc):
     """
-    Is the content of this file already in the database?
+    Is the content of this file already in the database? Not if an older program wrote no reasons for its missing cells.
+    这个文件的内容是不是已经在数据库里？旧程序没写缺失原因的，要再导入一次。
     """
+    if conn.execute("SELECT 1 FROM missing_parts WHERE source = ? AND table_id = ? AND reason IS NULL",
+                    (doc["table"]["code"], doc["table"]["id"])).fetchone():
+        return False
     row = conn.execute("SELECT fetched_at, digest, mode FROM source_tables WHERE source = ? AND table_id = ?",
                        (doc["table"]["code"], doc["table"]["id"])).fetchone()
     return row == (doc["fetched_at"], get_digest(doc), "full")

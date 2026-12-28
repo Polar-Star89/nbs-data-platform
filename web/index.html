@@ -251,6 +251,7 @@
             <div class="card-header"><h3 class="card-title" data-i18n="tasks.progressTitle"></h3><span class="tabular progress-percent" id="task-progress-percent">0%</span></div>
             <div class="card-body">
               <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="task-progress-bar"><div class="progress-fill" id="task-progress-fill" style="width: 0%"></div></div>
+              <div class="muted-meta" id="task-current" hidden></div>
               <div class="task-controls-row"><button type="button" class="btn btn-secondary" id="btn-task-pause" disabled data-i18n="tasks.btnPause"></button><button type="button" class="btn btn-primary" id="btn-task-resume" disabled data-i18n="tasks.btnResume"></button><button type="button" class="btn btn-danger" id="btn-task-stop" disabled data-i18n="tasks.btnStop"></button><button type="button" class="btn btn-secondary" id="btn-task-retry" disabled data-i18n="tasks.btnRetryFailed"></button></div>
             </div>
           </article>
@@ -321,6 +322,8 @@
                 <div><span class="meta-k" data-i18n="raw.metaSavedAt"></span><strong class="meta-v tabular" id="raw-meta-saved-at">—</strong></div>
                 <div><span class="meta-k" data-i18n="raw.metaComplete"></span><strong class="meta-v" id="raw-meta-complete">—</strong></div>
                 <div><span class="meta-k" data-i18n="raw.metaNotOffered"></span><strong class="meta-v tabular" id="raw-meta-not-offered">—</strong></div>
+                <div><span class="meta-k" data-i18n="raw.metaOutside"></span><strong class="meta-v tabular" id="raw-meta-outside">—</strong></div>
+                <div><span class="meta-k" data-i18n="raw.metaMissing"></span><strong class="meta-v tabular" id="raw-meta-missing">—</strong></div>
               </div>
               <div class="table-wrap"><table class="data-table" id="raw-data-table"></table></div>
               <div class="pagination-bar">

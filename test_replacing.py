@@ -32,7 +32,7 @@ import tasks
 import updates
 from client import Blocked, StopCrawling
 from config import DATABASES, DB_FILE
-from fetcher import all_periods
+from fetcher import all_periods, has_number
 from tasks import DONE, FAILED, FINISHED
 from test_fetcher import forget, ok
 from test_service import FakeService
@@ -125,7 +125,7 @@ class TestAccepting(FakeRefused):
         # 接受不等于完整 / accepted does not mean complete
         newest = service.list_versions(KEY)[0]
         self.assertEqual((newest["status"], newest["accepted"]["gone"], service.list_versions(KEY)[1]["accepted"]), ("unknown", 2, None))
-        self.assertIn("2 cells are not known", newest["reasons"])
+        self.assertIn("2 cells are missing, the cause is not known", newest["reasons"])
         self.assertIsNone(service.show_refused(self.table))
         self.wrong("CHANGED", self.accept)      # 同一份清单不能再用一次 / the same list cannot be used twice
 
@@ -672,7 +672,37 @@ class TestTraces(FakeTraces):
         self.assertIn("history", replacing.load_in_use(self.table)[1])
         # 版本少了 version.json.gz，索引里的线索就是证据，不能丢 / without version.json.gz the index is the proof, it must stay
         (storage.list_versions(self.table)[0] / storage.LAST_FILE).unlink()
+        tasks.change("task_tables", {"version": None}, "table_id = ?", self.table["id"])
         self.assertRaises(storage.HistoryNotSaved, index.rebuild)
+
+    def test_only_the_tasks_know_and_the_history_is_damaged(self):
+        # 索引没了，版本不见了，版本记录也坏了，只有任务记得它：别的表照常能看、能预检，这张表自己仍然拦着
+        # no index, the version is gone, the list of versions is damaged, only the tasks know it: the other tables work, this one is still stopped
+        for keep in (("tasks",), ("tasks", "index")):
+            with self.subTest(keep=keep):
+                name = self.prepare(True, keep)
+                other = service.find_table("3:t3")
+                self.quiet(tasks.run_task, tasks.create_task([other]))
+                if "index" not in keep:
+                    index.index_file().unlink()
+                history = storage.history_file(self.table)
+                history.parent.mkdir(parents=True, exist_ok=True)
+                history.write_bytes(b"broken")
+                if "index" in keep:     # 旧规则的索引，一打开就要重建 / an index with older rules is made again as soon as it is opened
+                    with contextlib.closing(sqlite3.connect(index.index_file())) as conn:
+                        conn.execute("PRAGMA user_version = 2")
+                sent = self.request.call_count
+                preview = self.quiet(service.preflight, {"tables": [KEY, "3:t3"]})
+                self.assertEqual([(t["key"], t["kind"], bool(t["damaged"])) for t in preview["tables"]], [(KEY, service.NOT_SURE, True), ("3:t3", "reusable" if preview["reusable"] else service.NOT_SURE, False)])
+                self.assertTrue(service.read_table("3:t3")["cells"])
+                self.assertTrue(service.list_versions("3:t3"))
+                row = self.fetch(self.v1, True)
+                self.assertEqual((row["status"], self.request.call_count), (FAILED, sent))
+                self.assertEqual(history.read_bytes(), b"broken")
+                # 记录修好以后，任务里的线索还在，仍然说得出是哪个版本 / after the list is repaired the tasks still name the version
+                history.unlink()
+                self.stays(name)
+                forget(other)
 
     def test_index_of_older_rules(self):
         # 旧规则的索引一打开就要重建：先把线索记下来 / an index with older rules is made again as soon as it is opened: the traces are written down first
@@ -682,6 +712,7 @@ class TestTraces(FakeTraces):
                     name = self.prepare(True, ("index",))
                     with contextlib.closing(sqlite3.connect(index.index_file())) as conn:
                         conn.execute(f"PRAGMA user_version = {rules}")
+                    self.assertTrue(index.is_old(index.index_file()))       # 规则改了，编号也要跟着改 / new rules need a new number
                     self.quiet(run)
                     self.stays(name)
 
@@ -974,6 +1005,25 @@ class TestBlankLosses(TestReport):
         self.assertEqual((self.summary["accepted_loss_count"], self.summary["accepted_blank_loss_count"], row["unexplained_diff"]), (2, 2, []))
         self.assertRegex(row["accepted_records"][0], f"{self.old} -> {self.in_use()}, the list had 4 cells, 4 are still missing: 2 values, 2 cells without a value")
         self.assertIn("原本就没有数值的格子", self.text)
+
+
+class TestSignsAreNoValues(TestReport):
+    blank = {"1996YY": "--", "1997YY": "…", "1998YY": "暂无"}
+
+    def test_signs_are_not_lost_values(self):
+        # 原来只写着 --、… 或“暂无”的格子不见了，不算丢数值 / cells that only had a sign or a word for "nothing" had no value to lose
+        self.refuse({p: x for p, x in self.full.items() if p not in (*self.blank, "2000YY")})
+        self.accept()
+        row = self.lines()
+        self.assertEqual((len(row["accepted_losses"]), len(row["accepted_blank_losses"]), row["unexplained_diff"]), (2, 6, []))
+        self.assertTrue(all("2000YY" in x for x in row["accepted_losses"]))
+        self.assertIn("8 are still missing: 2 values, 6 cells without a value", row["accepted_records"][0])
+
+    def test_has_number(self):
+        for value in ("1", 1, 0, "0", "-1.5", "1,234", "１２", "12-15", "约5"):
+            self.assertTrue(has_number(value), value)
+        for value in ("--", "…", "暂无", "", " ", None, "-"):
+            self.assertFalse(has_number(value), value)
 
 
 class TestRoutes(FakeRefused):

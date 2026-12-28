@@ -238,6 +238,15 @@ def make_preview(selection, mode=FILL, name=None, retry=None):
     return preview
 
 
+def seen(table):
+    """
+    What the user saw about one table in the preview. If any of it is different now, the preview is not valid any more.
+    With refresh every table is fetched anyway, so its kind alone does not show that a saved file is gone.
+    用户在预检里看到的一张表的情况，有一项变了，预检就作废。强制刷新时每张表都要联网，只看 kind 发现不了文件被删。
+    """
+    return tuple(table[k] for k in ("key", "kind", "damaged", "saved", "version"))
+
+
 def submit(preview_id, confirm_refresh=False, source="web"):
     """
     Start the task of a preview. It returns at once, the background worker does the work.
@@ -258,7 +267,7 @@ def submit(preview_id, confirm_refresh=False, source="web"):
             return task_id or preview["retry"]
         # 目录或保存的文件变了，和预检时看到的不一样：要重新预检 / the catalog or the saved files have changed since the preview
         now = preflight(preview["selection"], preview["mode"])
-        if [(t["key"], t["kind"], t["damaged"]) for t in now["tables"]] != [(t["key"], t["kind"], t["damaged"]) for t in preview["tables"]]:
+        if [seen(t) for t in now["tables"]] != [seen(t) for t in preview["tables"]]:
             task_id = tasks.find_request(preview_id)        # 也可能是同时点的另一次确认已经开始了 / or another click at the same time has started it
             if task_id or preview.get("used"):
                 return task_id or preview["retry"]
@@ -443,7 +452,9 @@ def list_versions(key, table=None):
     """
     table = table or find_table(key)
     return [{"version": r["version"] or "old", "status": r["status"], "finished": r["finished"], "reasons": r["reasons"],
-             "not_offered": r["cells"].get(completeness.NOT_OFFERED, 0),    # 网站没有提供的格子数 / cells that the website does not offer
+             # 没有的格子分三种：网站没有提供、已停更或超出声明范围、应有但缺失 / three kinds of cells that are not there
+             "not_offered": r["cells"].get(completeness.NOT_OFFERED, 0), "outside": r["cells"].get(completeness.OUTSIDE, 0),
+             "missing": sum(r["cells"].get(kind, 0) for kind in completeness.EXPECTED),
              "accepted": r["finished"] and r["version"] and show_accepted(replacing.read_accepted(table, r["version"])) or None,
              "fetched_at": r["fetched_at"], "responses": len(r["batches"])} for r in completeness.check_saved(table)]
 

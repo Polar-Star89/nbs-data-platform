@@ -8,6 +8,7 @@ import io
 import json
 import shutil
 import sys
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ import replacing
 import storage
 import tasks
 from fetcher import is_lost, is_revised
+from report import render_markdown
 from test_fetcher import forget_all, ok
 from test_storage import INDICATORS, values
 from test_tasks import FakeRun, table
@@ -55,6 +57,28 @@ class TestAcceptance(FakeRun):
         self.assertEqual((rows["t1"]["reused"], rows["t1"]["network_requests"]), (True, 0))
         self.assertEqual((rows["t2"]["reused"], rows["t2"]["network_requests"]), (False, 2))
         self.assertEqual(rows["t1"]["version_id"], storage.list_versions(table("t1"))[0].name)
+
+    def test_three_kinds_of_cells_that_are_not_there(self):
+        # 指标 2023 年开始、2024 年结束，只返回了 2024 年：2023 年是应有但缺失，2022 年以前和 2025 年以后超出声明范围
+        # the indicators go from 2023 to 2024, only 2024 is returned: 2023 is missing, everything else is outside the declared range
+        self.texts = {"2024YY": "2"}
+        dates = {"daterange_sdate": "2023-01-01 00:00:00", "daterange_edate": "2024-01-01 00:00:00"}
+        task_id = self.make("t1")
+        with patch(f"{__name__}.INDICATORS", [{**x, **dates} for x in INDICATORS]):
+            tasks.run_task(task_id)
+        report = self.report(task_id)
+        row, outside = self.rows(report)["t1"], 2 * (datetime.now().year - 1948 + 1 - 2)
+        self.assertEqual((row["not_offered_cells"], row["outside_cells"], row["missing_cells"], row["completeness"]), (0, outside, 2, "unknown"))
+        summary = report["summary"]
+        self.assertEqual([summary[k] for k in ("outside_table_count", "outside_cell_count", "missing_table_count", "missing_cell_count")], [1, outside, 1, 2])
+        for lang, words in (("zh", ("已停更或超出声明范围", "应有但缺失")), ("en", ("Outside Declared Range", "Missing"))):
+            lines = render_markdown(report, lang=lang).splitlines()
+            head = next(n for n, line in enumerate(lines) if all(word in line for word in words))
+            # 表头、分隔线和内容的列数一样，数字在对应的列里 / the same number of columns everywhere, the numbers are in the right ones
+            columns = [line.strip("| ").split(" | ") for line in lines[head:head + 3]]
+            self.assertEqual(len({len(x) for x in columns}), 1)
+            place = next(n for n, x in enumerate(columns[0]) if words[0] in x)
+            self.assertEqual(columns[2][place - 1:place + 2], ["0", str(outside), "2"])
 
     def test_failed_then_retried(self):
         self.bad = {"t2"}

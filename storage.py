@@ -129,24 +129,28 @@ def read_rows(path, name):
 @functools.lru_cache(maxsize=1)
 def read_traces(files):
     """
-    Which versions do the index, the tasks and the database know? Return {(source, table id): names} and
-    {(source, table id): time of the last import}. The database does not know the names of versions, only their times.
+    Which versions do the index, the tasks and the database know? Return {(source, table id): names},
+    {(source, table id): time of the last import} and {(source, table id): names that only the index knows}.
+    The database does not know the names of versions, only their times.
     files: path, size and time of each file. While they are the same, the last answer is used.
-    索引、任务和数据库里记着哪些版本？返回 {(来源库, 表编号): 版本名} 和 {(来源库, 表编号): 最近一次入库的抓取时间}。
+    索引、任务和数据库里记着哪些版本？返回 {(来源库, 表编号): 版本名}、{(来源库, 表编号): 最近一次入库的抓取时间}
+    和 {(来源库, 表编号): 只有索引知道的版本名}。
     数据库里没有版本名，只有时间。files 是每个文件的路径、大小和修改时间，没变就直接用上次的结果。
     """
     index, tasks, database = (path for path, *_ in files)
     # 没有 version.json.gz 的文件夹也会列进索引，不能证明抓完过 / a folder without version.json.gz is listed too, that does not prove that it was finished
     rows = [row for row in read_rows(index, "versions") if not str(row.get("problem")).startswith("FileNotFoundError")]
-    names, times = {}, {}
-    for row in rows + read_rows(tasks, "task_tables"):
-        # 坏文件里读出的编号可能是乱的，不能拿来当文件名 / an id from a damaged file can be nonsense, it must not become the name of a file
-        if row["source"] in DATABASES and TABLE_ID.fullmatch(str(row["table_id"])) and VERSION_NAME.match(str(row.get("version"))):
-            names.setdefault((row["source"], row["table_id"]), set()).add(row["version"])
+    in_index, in_tasks, times = {}, {}, {}
+    for found, where in ((rows, in_index), (read_rows(tasks, "task_tables"), in_tasks)):
+        for row in found:
+            # 坏文件里读出的编号可能是乱的，不能拿来当文件名 / an id from a damaged file can be nonsense, it must not become the name of a file
+            if row["source"] in DATABASES and TABLE_ID.fullmatch(str(row["table_id"])) and VERSION_NAME.match(str(row.get("version"))):
+                where.setdefault((row["source"], row["table_id"]), set()).add(row["version"])
+    names = {key: in_index.get(key, set()) | in_tasks.get(key, set()) for key in {*in_index, *in_tasks}}
     for row in read_rows(database, "source_tables"):
         if row["source"] in DATABASES and row.get("fetched_at"):
             times[row["source"], row["table_id"]] = row["fetched_at"]
-    return names, times
+    return names, times, {key: found - in_tasks.get(key, set()) for key, found in in_index.items()}
 
 
 def find_traces():
@@ -306,11 +310,11 @@ def remember_all(*, rebuilding=False):
             except ValueError as e:     # 这张表的记录坏了：原样留着，轮到它时会写明。读不到文件是另一回事 / the list of this table is damaged: it stays, the table itself says so
                 if isinstance(e.__cause__, OSError) and not isinstance(e.__cause__, gzip.BadGzipFile):
                     raise e.__cause__
-                # 有的版本文件夹不在了，只剩索引里的线索，这时才保留原索引。文件夹都在时，重建不会丢线索，也不该连累其他表
-                # keep the old index only if it is the last proof of a version whose files are gone. Otherwise nothing is lost, and the other tables go on
+                # 有的版本文件夹不在了，只剩索引里的线索，这时才保留原索引。文件夹都在，或者任务记录里也有它，重建不会丢线索，不该连累其他表
+                # keep the old index only if it is the last proof of a version whose files are gone. If the folder is there or the tasks know it too, nothing is lost, and the other tables go on
                 table = {"code": code, "id": table_id}
                 here = {folder.name for folder in [*list_versions(table), *given_up(table)] if (folder / LAST_FILE).exists()}
-                if rebuilding and find_traces()[0].get((code, table_id), set()) - here:
+                if rebuilding and find_traces()[2].get((code, table_id), set()) - here:
                     raise HistoryNotSaved(f"Cannot rebuild the index while the version history is damaged: {e}") from e
     except (OSError, sqlite3.Error) as e:
         raise HistoryNotSaved(f"The list of saved versions cannot be written in {DATA / 'history'}, so nothing is fetched: {type(e).__name__}: {e}") from e
@@ -540,6 +544,7 @@ def load_version(folder, last=None):
     check_times(last, [record["fetched_at"] for record in records])
     return {"database": last["database"], "table": last["table"], "fetched_at": last["fetched_at"],
             "indicators": indicators, "results": data[1:], "version": last["version"],
+            "times": [record["fetched_at"] for record in records[1:]],      # 每个数值响应的抓取时间 / when each response with values was fetched
             "late": any(asked_late(last["table"], record) for record in records)}
 
 

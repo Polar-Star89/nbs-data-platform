@@ -7,7 +7,7 @@ import sys
 
 from catalog import load_tables
 from clean import clean_table, summary
-from fetcher import describe_missing
+from completeness import describe_missing, find_missing
 from storage import load_checked
 
 # 样本表：(库编号, 表编号)
@@ -44,7 +44,7 @@ def check_samples(tables):
             bad += 1
             print(f"BAD  {table['path']}: {problem}")
             continue
-        missing = describe_missing(table, doc["results"], int(doc["fetched_at"][:4]))
+        missing = describe_missing(doc, find_missing(doc))
         print(f"OK   {table['path']}: {doc['fetched_at']}, {len(doc['indicators'])} indicators, "
               f"{summary(clean_table(doc))}, {len(missing)} missing parts")
     print(f"{len(tables) - bad} of {len(tables)} files are good")

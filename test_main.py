@@ -153,7 +153,7 @@ def broken(conn, *args):
     seen.append(1)
     if len(seen) == 2:      # 数值已经写进去，还没有提交 / the values are written, but not committed
         os.kill(os.getpid(), getattr(signal, how))
-    save(conn, *args)
+    return save(conn, *args)
 database.save_missing = broken
 signal.signal(signal.SIGINT, signal.default_int_handler)     # 测试在后台运行时，Ctrl+C 默认被忽略 / Ctrl+C is ignored when the tests run in the background
 sys.argv = ["main.py", "--continue", "1"]

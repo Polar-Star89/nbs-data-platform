@@ -15,15 +15,16 @@ from unittest.mock import patch
 import database
 from catalog import load_tables
 from clean import clean_table, find_unit, parse_period, units_to_check
+from completeness import describe_missing, find_missing
 from config import NATION, PROVINCES
 from database import create_tables, save_tables
-from fetcher import describe_missing
 from query import get_rows
 from review import check_growth, check_ratios, find_differences
 from sample import SAMPLES
 from storage import file_problem, load, table_file
 
-# 每张表应有的 (有效, 空值)，顺序和 SAMPLES 一样
+# 每张表应有的 (有效, 空值)，顺序和 SAMPLES 一样。空值不算 1948 年：重新抓过的年度表才有这一年，全是空的
+# (valid, blank) of every table in the order of SAMPLES, without 1948: only yearly tables that were fetched again have this empty year
 EXPECTED = [(305, 241), (231, 3), (385, 5), (636, 1332), (143, 13), (2108, 5146), (5115, 10137), (3069, 144243)]
 
 # 网站数据里的英文地区名
@@ -47,6 +48,10 @@ DIFFERENCES = {("居民人均可支配收入中位数累计增长 (%)", "201701S
 
 TABLES = [t for code, table_id in SAMPLES for t in load_tables(code) or [] if t["id"] == table_id]
 READY = len(TABLES) == len(SAMPLES) and all(table_file(t).exists() for t in TABLES)
+
+
+def count_blank(data):
+    return sum(period != "1948YY" for _, _, period in data["blank"])
 
 
 def new_database(test):
@@ -286,11 +291,12 @@ class TestSamples(unittest.TestCase):
     def test_row_counts(self):
         for doc, data, expected in zip(self.docs, self.cleaned, EXPECTED):
             with self.subTest(doc["table"]["path"]):
-                self.assertEqual((len(data["rows"]), len(data["blank"])), expected)
+                self.assertEqual((len(data["rows"]), count_blank(data)), expected)
                 self.assertEqual(data["problems"] + data["special"], [])
-                total = sum(len(p["values"]) for batch in doc["results"] for p in batch)
+                total = sum(len(p["values"]) for batch in doc["results"] for p in batch if p["code"] != "1948YY")
                 self.assertEqual(total, sum(expected))
-                self.assertEqual(describe_missing(doc["table"], doc["results"], 2026), [])
+                # 1948 年旧程序没有问过，其他应有的格子都在 / an older program did not ask for 1948, everything else is there
+                self.assertEqual([x for x in describe_missing(doc, find_missing(doc)) if not x.startswith("1948YY")], [])
         self.assertEqual(len(self.rows), 11992)
 
     def test_no_duplicate_and_no_missing_area(self):
@@ -413,7 +419,7 @@ class TestSamples(unittest.TestCase):
                           "unknown area", "cannot be stored exactly"])
         self.assertEqual([p["value"] for p in data["problems"][:2]], ["abc", True])
         self.assertEqual([p["value"] for p in data["special"]], ["--"])
-        self.assertEqual((len(data["rows"]), len(data["blank"])), (2108 - 8, 5146))
+        self.assertEqual((len(data["rows"]), count_blank(data)), (2108 - 8, 5146))
 
     def test_zero_denominator(self):
         # 上年的数是 0：提示不能计算，其他期间照常

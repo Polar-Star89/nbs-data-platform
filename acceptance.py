@@ -18,7 +18,7 @@ import original
 import replacing
 import storage
 from config import DATABASES
-from fetcher import is_lost, is_revised, written_number
+from fetcher import has_number, is_lost, is_revised, written_number
 from report import ESCALATION_ORDER, build_batch_report, write_report_files
 from tasks import DONE, FAILED, REUSED, get_task, open_tasks
 
@@ -126,7 +126,8 @@ def list_accepted(table, version, cells, unexplained):
             key, is_there = (indicator, area, period), (indicator, area, period) in cells
             if key in unexplained or is_there and (now is None or not is_lost(before, cells[key])):
                 continue
-            kind = "accepted_losses" if is_lost(before, None) else "accepted_blank_losses"
+            # 原来只写着 --、… 或“暂无”的，没有丢掉数值 / a cell that only had a sign like -- had no value to lose
+            kind = "accepted_losses" if has_number(before) else "accepted_blank_losses"
             count[kind] += 1
             found[kind].append(f"period {period}, area {replacing.AREAS.get(area) or 'not written'} ({area}), indicator {record['names'].get(indicator)} ({indicator}): "
                                f"{before!r} in {record['old_version']}, now {'no cell' if now is None else repr(now)}, accepted at {record['accepted_at']}")
@@ -186,6 +187,17 @@ def compare_values(table, version):
     return lost, revised, list_accepted(table, version, cells, unexplained)
 
 
+def count_missing(cells):
+    """
+    The three kinds of cells that are not in the saved table, in the same words as completeness.py and missing_parts.
+    cells: how many cells of each kind.
+    保存的表里没有的格子分三种，说法和 completeness.py、missing_parts 一样：
+    早期网站没提供；已停更或超出声明范围；应有但缺失。cells 是每种格子的数量。
+    """
+    return {"not_offered_cells": cells.get(completeness.NOT_OFFERED, 0), "outside_cells": cells.get(completeness.OUTSIDE, 0),
+            "missing_cells": sum(cells.get(kind, 0) for kind in completeness.EXPECTED)}
+
+
 def table_result(row):
     """
     One table of a task in the words of report.py. Completeness is checked again now, with the saved files.
@@ -193,7 +205,7 @@ def table_result(row):
     """
     table = {"code": row["source"], "id": row["table_id"], "root_id": row["root_id"], "path": row["path"]}
     good = row["status"] in (DONE, REUSED)
-    status, reasons, lost, early = "unknown", ["this table was not handled yet"], [], 0
+    status, reasons, lost, cells = "unknown", ["this table was not handled yet"], [], {}
     revised, accepted = [], nothing_accepted()
     if row["status"] == FAILED:
         status, reasons = "failed", [row["reason"] or "failed"]
@@ -204,7 +216,7 @@ def table_result(row):
             status, reasons = "failed", ["the saved version is not there any more"]
         else:
             status, reasons = saved["status"], saved["reasons"]
-            early = saved["cells"].get(completeness.NOT_OFFERED, 0)
+            cells = saved["cells"]
             lost, revised, accepted = compare_values(table, row["version"])
             if not lost and not (row["version"] and older_names(table, row["version"])):
                 reasons = [*reasons, "there is no older version to compare with"]
@@ -215,7 +227,7 @@ def table_result(row):
     return {"db_id": row["source"], "table_id": row["table_id"], "name": row["path"], "version_id": row["version"],
             "reused": row["status"] == REUSED, "network_requests": row["requests"], "completeness": status,
             "failure_reason": "; ".join(reasons), "retried": row["tries"] > 1, "retry_succeeded": row["tries"] > 1 and good,
-            "unexplained_diff": lost, "value_revisions": revised, **accepted, "not_offered_cells": early, "elapsed_ms": round(row["seconds"] * 1000)}
+            "unexplained_diff": lost, "value_revisions": revised, **accepted, **count_missing(cells), "elapsed_ms": round(row["seconds"] * 1000)}
 
 
 def problems_now(file):
