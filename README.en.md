@@ -62,12 +62,14 @@ python -m unittest
 
 ## Roadmap
 
-| Stage | Status | Scope & Baseline |
+Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main` as the historical baseline. The new plan is approved; the four steps below will begin upon notice from the Project Lead:
+
+| Step | Status | Scope |
 |---|---|---|
-| **Stage A · Whole-Table Collection & Raw Management** | Completed & merged to `main` | Delivered A01–A17; accepted on a scoped sample of 82 tables / 296,194 values |
-| **Stage B · Standardization & Query** | Planned | B01–B10: period/region/unit standardization, indicator dictionary, cross-table mapping & query |
-| **Stage C · Data Quality & Standard Service** | Planned | C01–C09: quality rules, gap/revision tracking, lineage, quality UI & standard data API |
-| **Full Catalog Collection** | Pending | 665 tables across 10 enabled categories (remaining 583 tables deferred until full platform completion) |
+| **Step 1 · Data Foundation** | Planned, not started | N01–N07: `data/` backup, central DB, auto-merge, `_converted` tables, delete & 30-day recycle bin, review UI, migrate 82 tables (+19 annual population tables check) |
+| **Step 2 · Full-Site Catalog & Selection** | Planned, not started | N08–N09: remove the 10-category limit to read the full-site catalog (test "Industry" first), hierarchical selection UI for whole tables |
+| **Step 3 · Multi-User Support** | Planned, not started | N10–N13: user accounts & devices, company-wide queued fetching, upload & offline sync aggregation, cloud deployment & daily backups |
+| **Step 4 · Data Governance & Retrieval** | Planned, not started | Retains B05–B07, B10 & C01–C09: indicator dictionary, classification tree, same-scope mapping, combined query, quality checks & standard data API (B08/B09 succeeded by N04/N02/N07) |
 
 ## Project Structure
 
@@ -78,7 +80,7 @@ python -m unittest
 - `clean.py` / `database.py` — Offline cleaning, unit/period standardization, and SQLite import
 - `tasks.py` / `updates.py` — Persistent task control (pause/stop/resume) and schedule execution
 - `web/` — Zero-dependency HTML/CSS/JS bilingual 6-page frontend (see [web/README.md](web/README.md))
-- `项目设计与计划.md` — Detailed architecture, 36-task plan, and acceptance records (in Chinese)
+- `PROJECT_PLAN.en.md` / `项目设计与计划.md` — Approved new plan (N01–N13, not started), full system design, and Stage A historical acceptance records (English & Chinese)
 
 ## Notes
 
@@ -88,4 +90,4 @@ python -m unittest
 
 ## Documentation
 
-For full system design, database schema, completeness rules, 36-task acceptance evidence, and known limitations, see [项目设计与计划.md](项目设计与计划.md).
+For the approved new plan (N01–N13), full system design, database schema, Stage A historical acceptance evidence, and known limitations, see [PROJECT_PLAN.en.md](PROJECT_PLAN.en.md) (Chinese version: [项目设计与计划.md](项目设计与计划.md)).
