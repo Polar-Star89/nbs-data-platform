@@ -62,14 +62,13 @@ python -m unittest
 
 ## Roadmap
 
-Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main` as the historical baseline. The new plan is approved; the four steps below will begin upon notice from the Project Lead:
+Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main` as the historical baseline. The new plan is approved; the three steps below will begin upon notice from the Project Lead (indicator dictionary, quality checks, and data retrieval API are deferred until core indicators are selected):
 
 | Step | Status | Scope |
 |---|---|---|
-| **Step 1 · Data Foundation** | Planned, not started | N01–N07: `data/` backup, central DB, auto-merge, cleaning & unit conversion, delete & 30-day recycle bin, review UI, migrate 82 tables (+19 annual population tables check) |
-| **Step 2 · Full-Site Catalog & Selection** | Planned, not started | N08–N09: remove the 10-category limit to read the full-site catalog (test "Industry" first), hierarchical selection UI for whole tables |
-| **Step 3 · Multi-User Support** | Planned, not started | N10–N13: user accounts & devices, company-wide queued fetching, upload & offline sync aggregation, cloud deployment & daily backups |
-| **Step 4 · Data Governance & Retrieval** | Planned, not started | Retains B05–B07, B10 & C01–C09: indicator dictionary, classification tree, same-scope mapping, combined query, quality checks & standard data API (B08/B09 succeeded by N04/N02/N07) |
+| **Step 1 · Organize Local Data** | Planned, not started | N01–N06: back up `data/`, single-table DB schema, cleaning & unit conversion, old/new data merge, delete & 30-day recycle bin, migrate existing 82 tables (+19 annual population tables check) |
+| **Step 2 · Select Data to Fetch** | Planned, not started | N07–N08: read full-site catalog (remove 10-category limit, test "Industry" first) & hierarchical whole-table selection, check for new data |
+| **Step 3 · Share with Staff** | Planned, not started | N09: upload to cloud & staff web UI (full DB upload & verification, staff login to view, filter, and download CSV; no fetching, editing, deleting, or uploading by staff) |
 
 ## Project Structure
 
@@ -80,7 +79,7 @@ Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main
 - `clean.py` / `database.py` — Offline cleaning, unit/period standardization, and SQLite import
 - `tasks.py` / `updates.py` — Persistent task control (pause/stop/resume) and schedule execution
 - `web/` — Zero-dependency HTML/CSS/JS bilingual 6-page frontend (see [web/README.md](web/README.md))
-- `PROJECT_PLAN.en.md` / `项目设计与计划.md` — Approved new plan (N01–N13, not started), full system design, and Stage A historical acceptance records (English & Chinese)
+- `PROJECT_PLAN.en.md` / `项目设计与计划.md` — Approved new plan (N01–N09, not started), full system design, and Stage A historical acceptance records (English & Chinese)
 
 ## Notes
 
@@ -90,4 +89,4 @@ Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main
 
 ## Documentation
 
-For the approved new plan (N01–N13), full system design, database schema, Stage A historical acceptance evidence, and known limitations, see [PROJECT_PLAN.en.md](PROJECT_PLAN.en.md) (Chinese version: [项目设计与计划.md](项目设计与计划.md)).
+For the approved new plan (N01–N09), full system design, database schema, Stage A historical acceptance evidence, and known limitations, see [PROJECT_PLAN.en.md](PROJECT_PLAN.en.md) (Chinese version: [项目设计与计划.md](项目设计与计划.md)).

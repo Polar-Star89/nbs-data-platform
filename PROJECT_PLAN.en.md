@@ -1,34 +1,38 @@
 # NBS Macro-Economic Data Platform Design & Plan
 
-[中文](项目设计与计划.md) · [Back to README](./README.en.md) · [Current Plan (N01–N13)](#current-plan) · [Stage A (Completed Baseline)](#stage-a) · [Stage B](#b01) · [Stage C](#c01) · [Legacy Task Mapping](#mapping) · [Historical Acceptance](#history)
+[中文](项目设计与计划.md) · [Back to README](./README.en.md) · [Current Plan (N01–N09)](#current-plan) · [Stage A (Completed Baseline)](#stage-a) · [Stage B](#b01) · [Stage C](#c01) · [Legacy Task Mapping](#mapping) · [Historical Acceptance](#history)
 
 <a id="current-plan"></a>
 
-## Current Plan: Shared Multi-User Macro Data Platform (Approved, Not Started)
+## Current Plan: Macro-Economic Data Platform (Approved, Not Started)
 
-2026-12-29. This plan is approved. Tasks N01 through N13 have not started yet; development will begin upon notice from the Project Lead. Completed Stage A deliverables are preserved as the foundation for the new version.
+2026-12-29. This plan is approved. Tasks N01 through N09 have not started yet; development will begin upon notice from the Project Lead. Completed Stage A deliverables are preserved as the foundation.
 
-### 1. Agreed Rules
+### 1. Overall Design
+Fetching, cleaning, and merging all run on the Project Lead's computer. After verification, the cleaned database is uploaded to the cloud. Staff log into the web UI to view, filter, and download CSVs, with no permission to modify data. The cloud holds only a read-only copy—if anything breaks, simply re-upload; the cloud server never accesses the NBS website.
+
+### 2. Agreed Rules
 
 | Item | Rule |
 |---|---|
-| Where data is stored | Everyone shares one central database that records who, which device, and which fetch collected each value. Build on the Project Lead's computer first, then move to the cloud when multiple users use it |
-| Permissions | Everyone can view and fetch. Only the Project Lead can delete, restore, review data, and manage accounts |
+| Raw drafts | Downloaded NBS JSON files remain unchanged forever for verification and re-cleaning. They are only purged together when a deleted table expires |
+| Database | Each table has only one copy of cleaned data. Each row records `value` (for analysis), `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original` / `unit_converted` / `needs_review`), and `note` |
 | Early data | If the official NBS site does not return it this time, keep and use it as usual, noting which fetch it came from. Only deactivate data confirmed to be withdrawn by the official site |
 | Normal revisions | Automatically apply the new value and keep a modification log of the old value |
-| Anomalous revisions | Do not take effect yet; keep using the old value and wait for the Project Lead's review |
+| Anomalous revisions | Do not take effect yet; keep using the old value and wait for the Project Lead's decision |
 | Blanks, "--", text | When a value already exists in the database, keep the existing value and mark it |
-| Units and statistical scope | Keep downloaded NBS JSON files unchanged as the raw source of truth. Store only one cleaned copy per table in the database (no `_converted` table); each row records `value` (for analysis), `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original` / `unit_converted` / `needs_review`), and `note` (conversion basis / scope explanation). For conflicting units, `value` holds the official raw value with `status` set to `needs_review` (filter out before analysis) until confirmed by the Project Lead |
-| Multi-device fetching | Only one device fetches at a time; others queue. If one device is rate-limited/blocked by the official site, all fetching stops and resumes only after the Project Lead confirms |
-| Deletion | Delete unwanted data directly. It goes to the recycle bin first, can be restored within 30 days, and is automatically purged upon expiration. Anyone can re-fetch it |
+| Units | Automatically convert to the indicator's latest unit. For conflicting units, do not convert yet; store the official raw value in `value`, mark `needs_review`, and wait for Project Lead confirmation |
+| Scope / Caliber | Calculate only when an official formula or coefficient exists. Otherwise, leave numbers unchanged and record in `note` from which year the scope differs |
+| Deletion | Delete unwanted tables directly into the recycle bin; restorable within 30 days, automatically purged upon expiration, and can be re-fetched |
+| Permissions | One account per staff member, with view and download access only. Only the administrator (Project Lead) can delete data, upload data, and manage accounts |
 
-#### Anomaly Revision Criteria (Approved by the Project Lead; tunable after launch)
+#### Anomaly Revision Criteria (Tunable After Launch)
 - Single value: non-zero becomes 0; sign flips (+/-); differs by roughly a factor of 10, 100, 10,000, or 100,000,000. Hold only this value; update all others as normal.
 - Whole table: more than 20% of existing values changed, or (excluding early data) more than 10% of existing values were not returned this time. Hold the entire table.
 
-### 2. Tasks (N01–N13, All Not Started)
+### 3. Tasks (N01–N09, All Not Started)
 
-#### Step 1: Build the Data Foundation (on the Project Lead's Computer)
+#### Step 1: Organize Local Data
 
 <a id="n01"></a>
 
@@ -39,30 +43,18 @@
 
 <a id="n02"></a>
 
-**N02 Central Database** (Not Started)
-- Do: Build a new central database where each value records source table, fetch batch, collector, device, timestamp, `value`, `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original` / `unit_converted` / `needs_review`), and `note`. Store timestamps uniformly so chronological order is unambiguous across time zones.
-- Don't: No login, no cloud deployment, no changes to the old database.
-- Acceptance criteria: Any value can be traced back to its fetch batch and original NBS response; chronological ordering across different time zones is accurate; importing the same data twice produces no duplicates.
+**N02 Single-Table Database Schema** (Not Started, depends on N01)
+- Do: Build a new local database with one dataset per table, containing all columns specified above plus source table and fetch timestamp.
+- Don't: Do not modify the old database; do not switch to a database service that requires separate installation.
+- Acceptance criteria: Any value can be traced back to which fetch collected it and its corresponding JSON file; importing the same data twice produces no duplicates.
 
 <a id="n03"></a>
 
-**N03 Auto-Merge** (Not Started, depends on N02, N04)
-- Do: Check and convert units per N04 first, then compare old and new values and merge according to the rules above, holding anomalous revisions so unit changes are not mistaken for value revisions.
-- Don't: No network requests; do not automatically decide whether two indicator codes represent the same indicator.
-- Acceptance criteria: Tests cover all six cases—early data, addition, unchanged, revision, empty/placeholder, and anomaly; uploading newer then older or older then newer yields the same result; the UI separately displays "was this fetch complete?" and "are there values after merge?".
-
-<a id="n04"></a>
-
-**N04 Cleaning & Unit Conversion** (Not Started, depends on N02)
-- Do:
-  - Keep downloaded NBS JSON files unchanged as the raw source of truth for verification and re-cleaning.
-  - Store only one cleaned copy per table in the database (no `_converted` table); standardize all years to the latest unit and record in each row: `value` (for analysis), `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original`: unconverted; `unit_converted`: auto-converted unit; `needs_review`: conflicting units, pending Project Lead confirmation), and `note` (conversion basis / scope explanation).
-  - For conflicting units, set `value` to the official raw value and `status` to `needs_review` (filter out before analysis).
-  - Whenever cleaning rules change or new data arrives, always re-clean and recompute from the JSON raw values.
-- Scope / Caliber: Calculate only when an official formula or coefficient exists. Otherwise, leave numbers unchanged and record in `note` from which year the scope differs.
-- Don't: Do not modify raw JSON files; do not invent coefficients; do not treat price-index base periods as unit conversions; do not auto-convert weight to volume (e.g., beer changing from 10,000 tons `万吨` to 10,000 kiloliters `万千升`).
+**N03 Cleaning & Unit Conversion** (Not Started, depends on N02)
+- Do: Read indicator descriptions to identify the actual unit for each year, convert to the latest unit, and record the formula and basis. Always compute from raw JSON values.
+- Don't: Do not invent coefficients; do not treat price-index base periods as unit conversions; do not auto-convert weight to volume (e.g., beer changing from 10,000 tons `万吨` to 10,000 kiloliters `万千升`).
 - Must read the official indicator description (`指标说明`), not just the unit column. Example: the official site lists the unit column for cigarette production (`卷烟产量`) from 1998 to 2003 as `亿支` (100 million cigarettes), whereas the description states it was `万箱` (10,000 cases) in 2003 and earlier.
-- Cigarette formula: `亿支 = 万箱 × 5` (100 million cigarettes = 10,000 cases × 5). Basis: Caishui [2001] No. 91 (`财税〔2001〕91 号`) "per standard case (50,000 cigarettes, same below)" (`每标准箱（50000支，下同）`, i.e., 1 case = 50,000 cigarettes).
+- Cigarette formula: `亿支 = 万箱 × 5` (100 million cigarettes = 10,000 cases × 5). Basis: Caishui [2001] No. 91 (`财税〔2001〕91 号`) "per standard case (50,000 cigarettes, same below)" (`每标准箱（50000支，下同）`).
 - Example:
 
 | Year | value | unit | raw_value | raw_unit | formula | status |
@@ -70,90 +62,76 @@
 | 2003 | 17,904.30 | 亿支 | 3,580.86 | 万箱 | 万箱 × 5 | unit_converted |
 | 2004 | 18,736.35 | 亿支 | 18,736.35 | 亿支 | None | original |
 
-- Acceptance criteria: JSON files are byte-identical before and after cleaning; the 2003 cigarette production row has `raw_value` `3,580.86` (`万箱`), `value` `17,904.30` (`亿支`), and the formula recorded; from 2004 onward, `value` equals `raw_value`; re-cleaning from JSON produces the exact same result; all `217` conflicting `亿元/元` (100 million yuan / yuan) values are marked `needs_review` without conversion; each table has only one copy in the database.
+- Acceptance criteria: JSON files are byte-identical before and after cleaning; the 2003 cigarette production row has `raw_value` `3,580.86` (`万箱`), `value` `17,904.30` (`亿支`), and the formula recorded; from 2004 onward, `value` equals `raw_value`; re-cleaning produces the exact same result; all `217` conflicting `亿元/元` (100 million yuan / yuan) values are marked `needs_review` without conversion.
+
+<a id="n04"></a>
+
+**N04 Old & New Data Merge** (Not Started, depends on N03)
+- Do: Convert units first, then compare old and new values and merge. List anomalous revisions and unit conflicts in the local web UI for the Project Lead to choose "use new" or "keep old".
+- Don't: Do not automatically decide whether two indicator codes represent the same indicator.
+- Acceptance criteria: Tests cover all six cases—early data, addition, unchanged, revision, empty/placeholder, and anomaly; old values remain in use until a decision is made; every decision is logged; the UI separately displays "was this fetch complete?" and "are there values after merge?".
 
 <a id="n05"></a>
 
-**N05 Delete & Recycle Bin** (Not Started, depends on N03)
+**N05 Delete & Recycle Bin** (Not Started, depends on N04)
 - Do: Delete selected tables into a recycle bin; restorable within 30 days, automatically purged upon expiration.
 - Don't: No complex deletion rules; test deletion only on test data during development.
-- Acceptance criteria: Deleted tables no longer appear in the UI; restorable within 30 days; upon expiration, both the table's database data and downloaded raw drafts/archives are purged; tables can be re-fetched after deletion.
+- Acceptance criteria: Deleted tables no longer appear in the UI; restorable within 30 days; upon expiration, both the database data and corresponding JSON files are purged; tables can be re-fetched after deletion.
 
 <a id="n06"></a>
 
-**N06 Review Page** (Not Started, depends on N03, N04)
-- Do: List anomalous revisions and unit conflicts, showing old/new values and reasons; the Project Lead chooses "use new" or "keep old".
-- Don't: Cannot directly edit official NBS raw values.
-- Acceptance criteria: Old values remain in use until reviewed; every decision is logged; works in both Chinese and English.
-
-<a id="n07"></a>
-
-**N07 Migrate Existing Data** (Not Started, depends on N01–N04)
-- Do: Regenerate the new database from archived official NBS raw responses; verify the extra 19 annual population tables before including them; carry over the suspicious-data list.
+**N06 Migrate Existing Data** (Not Started, depends on N01–N04)
+- Do: Regenerate the new database from JSON files; verify the extra `19` annual population tables before including them; carry over the suspicious-data list.
 - Don't: Do not directly copy the old database; do not delete the old database.
 - Acceptance criteria: Zero difference across all `82` tables and `296,194` `raw_value` entries compared to the old database; separate verification report produced for the `19` extra tables.
 
-#### Step 2: Full-Site Catalog & Selection
+#### Step 2: Select Data to Fetch
+
+<a id="n07"></a>
+
+**N07 Full-Site Catalog & Selection** (Not Started, depends on N02)
+- Do: Read the entire official NBS catalog, removing the "10 categories only" limit; display in the official hierarchy with search, checkboxes, whether collected, and the latest period available. Checking an item fetches the whole table. Test with "Industry" (`工业`) first to estimate request count, then request Project Lead approval to read the full site.
+- Don't: No single-indicator fetching.
+- Acceptance criteria: Hierarchy matches the official site; any unread folders are listed; checked count matches actual fetched count; able to locate the table containing cigarette production (`卷烟产量`); renamed, moved, or disappeared tables are flagged.
 
 <a id="n08"></a>
 
-**N08 Full-Site Catalog** (Not Started, depends on N02)
-- Do: Read the entire official NBS catalog, removing the "10 categories only" limit. Test with "Industry" (`工业`) first to estimate request count, then request Project Lead approval to read the full site.
-- Don't: Read catalog only; do not fetch table data.
-- Acceptance criteria: Hierarchy matches the official site; any unread folders are listed; report total table count and request count.
+**N08 Check for New Data** (Not Started, depends on N04, N07)
+- Do: Check selected tables online, list additions and revisions, and prompt if backfilling is needed; simplify the pre-fetch confirmation modal to keep only three items: new data, whether existing data is affected, and data quality.
+- Don't: Do not modify the database during checking.
+- Acceptance criteria: Explicitly state "None" when there is no new data; listed changes match actual fetch results.
+
+#### Step 3: Share with Staff
 
 <a id="n09"></a>
 
-**N09 Catalog Selection Page** (Not Started, depends on N08)
-- Do: Display in the official site's hierarchy with search and checkboxes, showing whether collected, who collected it, and the latest period available. Checking an item fetches the whole table.
-- Don't: No single-indicator fetching.
-- Acceptance criteria: Checked count matches actual fetched count; able to locate the table containing cigarette production (`卷烟产量`); renamed, moved, or disappeared tables are flagged.
+**N09 Cloud Upload & Staff Web UI** (Not Started, depends on N05, N06)
+- Do:
+  - Admin clicks "Upload" to upload the verified database in full to the cloud. Replace the old copy only after upload completes and passes verification; if upload fails, staff continue seeing the old data.
+  - Staff log in with their own accounts to view and filter by table, indicator, region, and period, and download CSVs. The web UI displays the data update timestamp. Works in both Chinese and English.
+  - Admin can create/disable accounts and reset passwords.
+  - Deletions are performed on the admin's local computer, then re-uploaded to remove the data from the cloud.
+- Don't: Staff cannot fetch, modify, delete, or upload; no Excel format export.
+- Prerequisites: Project Lead has approved cloud server costs, and connectivity tests have been run from China and other regions.
+- Acceptance criteria: Staff accounts cannot delete, upload, or manage accounts even when bypassing the UI via direct requests; disabled accounts stop working immediately; CSVs open in Excel without garbled Chinese characters, with row counts and values matching the web UI plus units and status; old data remains viewable if an upload is interrupted; accessible and usable from two different locations.
 
-#### Step 3: Multi-User Support
+### 4. Out of Scope for Now
+- Multi-device fetching, queuing, staff uploads, and recording collectors.
+- B05–B07, B10, and C01–C09 from the original plan (indicator dictionary, quality checks, data retrieval API, etc.), deferred until the Project Lead selects core indicators.
+- Cigarette market analysis, forecasting, and business models; mobile apps.
 
-<a id="n10"></a>
-
-**N10 Accounts & Devices** (Not Started, depends on N02)
-- Do: One account per user, devices registered individually and revocable at any time.
-- Acceptance criteria: Staff cannot delete, restore, review, or manage accounts, including when bypassing the UI via direct API requests.
-
-<a id="n11"></a>
-
-**N11 Queued Fetching** (Not Started, depends on N10)
-- Do: Company-wide queue with only one device fetching at a time; if one device is rate-limited/blocked, all stop; no duplicate fetches of the same table; scheduled plans are coordinated centrally.
-- Don't: Do not circumvent limits by switching devices or networks.
-- Acceptance criteria: Clicking simultaneously on two devices sends requests from only one; disconnects automatically yield the lock; no requests are sent when unable to reach the central server.
-
-<a id="n12"></a>
-
-**N12 Upload & Aggregation** (Not Started, depends on N03, N10)
-- Do: Devices upload raw official NBS responses for central re-validation and merging. Data fetched offline is uploaded once reconnected. Valid data takes effect immediately; anomalies go to review.
-- Acceptance criteria: User A and User B fetch different tables, both can see all data and filter by collector; corrupted files are rejected; duplicate uploads cause no changes.
-
-<a id="n13"></a>
-
-**N13 Cloud Deployment** (Not Started, depends on N05, N06, N11, N12)
-- Prerequisites: Project Lead has consulted legal counsel regarding site terms and regulations; Project Lead has approved budget/costs; connectivity tests have been run from China and other regions.
-- Acceptance criteria: Accessible and usable from two different locations; daily automated backups with at least one successful restore test.
-
-#### Step 4: Data Governance & Retrieval (Not Started)
-Retains B05–B07, B10, and C01–C09 from the original plan: indicator dictionary, classification, cross-table same-scope mapping, combined queries, quality checks, and standard data service API. B08 and B09 are succeeded by N04, N02, and N07. Core indicators will be selected from the catalog by the Project Lead in Phase 2.
-
-### 3. Out of Scope for Phase 1
-Cigarette market analysis, forecasting, and business models; mobile apps; single-indicator fetching.
-
-### 4. How Old Acceptance Counts
-Stage A conclusions are preserved as historical records. Archived official NBS raw responses remain valid. "Block on shrinking data" is replaced by the new merge rules. Affected parts of the catalog, tasks, versions, database, and web UI will be re-verified with their corresponding new tasks and do not count as passed under the new plan until re-verified.
+### 5. How Old Acceptance Counts
+Stage A conclusions are preserved as historical records, and archived official NBS raw responses remain valid. "Block on shrinking data" is replaced by N04. Affected parts are re-verified with their corresponding new tasks and do not count as passed under the new plan until re-verified.
 
 ---
 
 ## 1. Project Boundaries & Status (Stage A Historical Baseline)
 
-> Note: Sections 1 through 8 and the historical acceptance records below represent the **completed Stage A historical baseline** and original design archive, preserved in full. The active development plan is the [Current Plan (N01–N13)](#current-plan) at the top of this document.
+> Note: Sections 1 through 8 and the historical acceptance records below represent the **completed Stage A historical baseline** and original design archive, preserved in full. The active development plan is the [Current Plan (N01–N09)](#current-plan) at the top of this document.
 
-**Layer 1 is the Macro-Economic Data Platform, originally planned as 36 tasks (Stage A is completed as the historical baseline; the active development order is now N01–N13 plus Step 4).** Stage A (17 tasks) covers whole-table collection and raw data management; Stage B (10 tasks) covers standardization and querying; Stage C (9 tasks) covers quality governance and standard data services. Layer 2 (industry data collision analysis and business models) is a separate project connected via the C09 standard data API and is not part of these 36 tasks.
+**Layer 1 is the Macro-Economic Data Platform, originally planned as 36 tasks (Stage A is completed as the historical baseline; the active development order is now N01–N09, while B05–B07, B10, and C01–C09 are deferred until core indicators are selected).** Stage A (17 tasks) covers whole-table collection and raw data management; Stage B (10 tasks) covers standardization and querying; Stage C (9 tasks) covers quality governance and standard data services. Layer 2 (industry data collision analysis and business models) is a separate project connected via the C09 standard data API and is not part of these 36 tasks.
 
-**Plan C uses whole tables as the selection unit.** It preserves the full catalogs of all 6 databases (national and provincial; annual, quarterly, monthly). The 665 tables are a snapshot of the 10 enabled categories in Stage A and must not be treated as the full-site total or a fixed acceptance threshold (**the "10 categories / 665 tables" scope limit is superseded by [N08](#n08) and [N09](#n09)**). Users can select and save plans by database, category, or whole table, fetching all available periods, regions, and indicators per table. Background batching is allowed. T07a is paused; no dimension-sliced fetching by period, region, or single indicator is offered, while local preview supports filtering.
+**Plan C uses whole tables as the selection unit.** It preserves the full catalogs of all 6 databases (national and provincial; annual, quarterly, monthly). The 665 tables are a snapshot of the 10 enabled categories in Stage A and must not be treated as the full-site total or a fixed acceptance threshold (**the "10 categories / 665 tables" scope limit is superseded by [N07](#n07)**). Users can select and save plans by database, category, or whole table, fetching all available periods, regions, and indicators per table. Background batching is allowed. T07a is paused; no dimension-sliced fetching by period, region, or single indicator is offered, while local preview supports filtering.
 
 **Current Status (as of 2026-12-28).** Legacy T01–T06 passed under the original criteria. All 17 Stage A programs are implemented: A01–A08 and A17 acceptance checkboxes are all checked; A09–A16 backend APIs, stop rules, mock-browser (JavaScriptCore + mock DOM) UI flows, and time-shifted scheduled plans were independently verified in v2/v3, and v4 completed core re-checks for full-disk stop and process force-kill (v4 did not re-walk all 6 pages end-to-end). With Project Lead approval, Stage A was accepted on the scoped sample baseline and merged into `main`:
 
@@ -195,7 +173,7 @@ Source: National Bureau of Statistics of China "National Data" (`国家数据`) 
 
 The earliest year with actual data per indicator depends on the website. Provincial data covers 31 provincial-level regions.
 
-Categories in the snapshot (Stage A scope; **the "10 categories only" limit is superseded by [N08](#n08)**): Population (`人口`), Employment & Wages (`就业人员和工资`), Urban Surveyed Unemployment Rate (`城镇调查失业率`), People's Living Conditions (`人民生活`), Price Indices (`价格指数`), Domestic Trade (`国内贸易`), Total Retail Sales of Consumer Goods (`社会消费品零售总额`), Wholesale & Retail (`批发和零售业`), Accommodation & Catering (`住宿和餐饮业`), and Tourism (`旅游业`).
+Categories in the snapshot (Stage A scope; **the "10 categories only" limit is superseded by [N07](#n07)**): Population (`人口`), Employment & Wages (`就业人员和工资`), Urban Surveyed Unemployment Rate (`城镇调查失业率`), People's Living Conditions (`人民生活`), Price Indices (`价格指数`), Domestic Trade (`国内贸易`), Total Retail Sales of Consumer Goods (`社会消费品零售总额`), Wholesale & Retail (`批发和零售业`), Accommodation & Catering (`住宿和餐饮业`), and Tourism (`旅游业`).
 
 ## 4. System Design
 
@@ -223,7 +201,7 @@ flowchart LR
 | `fetcher.py` | Fetch table indicators & values, validate responses, detect missing parts | `fetch_table()`, `check_table()` |
 | `storage.py` | File storage: save raw responses batch-by-batch, finalize version after checks, keep bad responses | `save_batch()`, `finish_version()`, `load_checked()` |
 | `completeness.py` | Verify saved table completeness, list bad responses and unverified cells | `check_version()`, `check_cells()` |
-| `replacing.py` | Sole decision point for active version and version replacement; blocks shrinking or unreadable versions until user confirms (**Note: the "block on shrinking data" rule is superseded by [N03](#n03)**) | `load_in_use()`, `take_into_use()`, `accept()` |
+| `replacing.py` | Sole decision point for active version and version replacement; blocks shrinking or unreadable versions until user confirms (**Note: the "block on shrinking data" rule is superseded by [N04](#n04)**) | `load_in_use()`, `take_into_use()`, `accept()` |
 | `resume.py` | Resumable fetch: identify reusable responses, rename and keep bad files | `choose_folder()`, `read_good()` |
 | `index.py` | Index of versions and indicator-to-file mappings; rebuildable from saved files | `index_version()`, `rebuild()`, `find_batch()` |
 | `fields.py` | List present, missing, and unverifiable fields in saved responses | `count_fields()` |
@@ -330,7 +308,7 @@ Above is the legacy `nbs.db` schema. The new `nbs_v2.db` keys on `(database, tab
 
 | Table | Purpose |
 |---|---|
-| Unit conversion table | Fixed conversion rules from old units to latest units, originally planned for B08 (**superseded by [N04](#n04)**). Standard units are already auto-detected in T05 without a manual lookup table |
+| Unit conversion table | Fixed conversion rules from old units to latest units, originally planned for B08 (**superseded by [N03](#n03)**). Standard units are already auto-detected in T05 without a manual lookup table |
 | Indicator mapping table | Records which indicator IDs refer to the same concept, start/end dates per scope, and whether directly comparable |
 
 ## 6. Data Governance Design
@@ -341,7 +319,7 @@ Above is the legacy `nbs.db` schema. The new `nbs_v2.db` keys on `(database, tab
 |---|---|
 | Strip blanks/whitespace, parse numbers, normalize to one value per row | Verified on 8 tables across 6 DBs |
 | Standardize period/area formats and recognize standard units | Verified on 8 tables across 6 DBs (T03–T05) |
-| Convert units to latest unit when units change | Originally planned B08 (**superseded by [N04](#n04)**) |
+| Convert units to latest unit when units change | Originally planned B08 (**superseded by [N03](#n03)**) |
 | Map multiple indicator IDs representing the same concept | Planned; merging requires manual confirmation |
 | Check duplicates, ranges, and anomalous swings | Planned |
 
@@ -354,7 +332,7 @@ Scope examples from the original plan (only the first was re-checked on local sa
 
 ### 6.2 Scope / Caliber Changes
 
-Principle: **Keep raw numbers, segment by scope with notes, and leave cross-segment comparability to business confirmation.** Where only the unit changed, the original plan had B08 store a converted value (**superseded by [N04](#n04)**).
+Principle: **Keep raw numbers, segment by scope with notes, and leave cross-segment comparability to business confirmation.** Where only the unit changed, the original plan had B08 store a converted value (**superseded by [N03](#n03)**).
 
 | Detection Rule | Example | Status |
 |---|---|---|
@@ -371,7 +349,7 @@ Installation, startup, and query steps are in [README.en.md](./README.en.md). Ex
 
 ## 8. Task Acceptance Rules (Historical Rules)
 
-The 36 original items below followed Stage A evidence-backed checkoff rules; legacy passed items were archived separately and did not count toward new tasks. Acceptance transitions for the active plan (N01–N13) are defined in [Section 4: How Old Acceptance Counts](#current-plan).
+The 36 original items below followed Stage A evidence-backed checkoff rules; legacy passed items were archived separately and did not count toward new tasks. Acceptance transitions for the active plan (N01–N09) are defined in [Section 5: How Old Acceptance Counts](#current-plan).
 
 <a id="stage-a"></a>
 
@@ -448,7 +426,7 @@ Verify full 6-DB catalogs and store database, category, subcategory, and table h
 
 Progress (2026-12-27): Offline code and tests completed. Each opened folder saves raw response (with envelope) and timestamp. Project Lead decided to open the 10 existing categories first and list remaining categories unopened for later expansion.
 
-Acceptance record (2026-12-28): Fetched 6-DB catalogs after Project Lead approval (78 requests). Independent verification parsed saved raw responses directly: 665 tables matched old catalog, all 794 child-node parent IDs matched source, 0 blockers. Limitation: only the 10 categories selected by the Project Lead were opened (**the "10 categories only" limit is superseded by [N08](#n08)**).
+Acceptance record (2026-12-28): Fetched 6-DB catalogs after Project Lead approval (78 requests). Independent verification parsed saved raw responses directly: 665 tables matched old catalog, all 794 child-node parent IDs matched source, 0 blockers. Limitation: only the 10 categories selected by the Project Lead were opened (**the "10 categories only" limit is superseded by [N07](#n07)**).
 
 <a id="a03"></a>
 
@@ -552,7 +530,7 @@ Implement T07b early: resume missing batches/tables or force-refresh. Depends on
 
 Acceptance record (2026-12-27): 168 offline tests passed; independently verified with 0 blockers (mock responses; only reuses responses < 1 day old).
 
-Addition (2026-12-28, re-verified; **Note: the "block on shrinking data" rule is superseded by [N03](#n03), and moving abandoned versions to `abandoned/` is superseded by [N05](#n05)**): Regardless of whether the active version is complete, if a new version has fewer periods/cells or degrades numbers to empty/`--`/text, do not switch; mark table failed with diff details, keep old version, and re-request on next resume. Same if old is complete and new has unexplained cells. Number-to-number changes switch normally. Deleted or re-coded indicators also require manual user acceptance.
+Addition (2026-12-28, re-verified; **Note: the "block on shrinking data" rule is superseded by [N04](#n04), and moving abandoned versions to `abandoned/` is superseded by [N05](#n05)**): Regardless of whether the active version is complete, if a new version has fewer periods/cells or degrades numbers to empty/`--`/text, do not switch; mark table failed with diff details, keep old version, and re-request on next resume. Same if old is complete and new has unexplained cells. Number-to-number changes switch normally. Deleted or re-coded indicators also require manual user acceptance.
 
 Product decision (2026-12-28): Placeholder text (`--`, `…`, `暂无`, etc.) turning into empty or disappearing still blocks switching until user reviews the diff list (classified as "originally empty cell", not value loss).
 
@@ -767,7 +745,7 @@ Suggestions raised during independent verification that do not block Stage A acc
 | A17 | Multiple missing-cell confirmations accumulate in reports (history count may exceed current missing cells, and restored cells may remain listed) |
 | A17 | Manually deleting the latest failed report falls back to an earlier report |
 
-## Stage B · Data Standardization & Query (10 Tasks; B05–B07, B10 Retained in Step 4; B08, B09 Superseded by N04, N02, N07)
+## Stage B · Data Standardization & Query (10 Tasks; B05–B07, B10 Deferred Until Core Indicators Are Selected; B08 Superseded by N03; B09 Superseded by N02, N03, N06)
 
 <a id="b01"></a>
 
@@ -834,7 +812,7 @@ Review comparability by definition, scope, frequency, base period, and unit. Dep
 
 <a id="b08"></a>
 
-### B08 Traceable Conversion (Superseded by [N04](#n04))
+### B08 Traceable Conversion (Superseded by [N03](#n03))
 
 Convert confirmed same-scope data to latest units by rule. Depends on B04, B07.
 
@@ -843,7 +821,7 @@ Convert confirmed same-scope data to latest units by rule. Depends on B04, B07.
 
 <a id="b09"></a>
 
-### B09 Standardized Database (Superseded by [N02](#n02), [N07](#n07))
+### B09 Standardized Database (Superseded by [N02](#n02), [N03](#n03), [N06](#n06))
 
 Build standard DB independently from raw versions with full lineage. Depends on B01–B08.
 
@@ -859,7 +837,7 @@ Query by indicator, category, area, period, frequency, and unit. Depends on B09.
 - [ ] Combined filters and pagination match DB directly with no omissions or duplicates.
 - [ ] Distinguish raw vs. converted values; label unit, scope, and source; never mix frequencies.
 
-## Stage C · Data Quality & Standard Service (9 Tasks, Retained in Step 4)
+## Stage C · Data Quality & Standard Service (9 Tasks, Deferred Until Core Indicators Are Selected)
 
 <a id="c01"></a>
 
