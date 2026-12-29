@@ -66,9 +66,9 @@ Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main
 
 | Step | Status | Scope |
 |---|---|---|
-| **Step 1 · Organize Local Data** | Planned, not started | N01–N06: back up `data/`, single-table DB schema, cleaning & unit conversion, old/new data merge, delete & 30-day recycle bin, migrate existing 82 tables (+19 annual population tables check) |
+| **Step 1 · Organize Local Data** | Planned, not started | N01–N06: back up `data/`, single-table DB schema, cleaning & unit conversion, old/new data merge, local data viewer & CSV download, delete & 30-day recycle bin, migrate existing 82 tables (+19 annual population tables check) |
 | **Step 2 · Select Data to Fetch** | Planned, not started | N07–N08: read full-site catalog (remove 10-category limit, test "Industry" first) & hierarchical whole-table selection, check for new data |
-| **Step 3 · Share with Staff** | Planned, not started | N09: upload to cloud & staff web UI (full DB upload & verification, staff login to view, filter, and download CSV; no fetching, editing, deleting, or uploading by staff) |
+| **Step 3 · Share with Staff** | Deferred for later | N09: upload to cloud & staff web UI (full DB upload & verification, reuse N05 data viewer & CSV download, staff login; no fetching, editing, deleting, or uploading by staff) |
 
 ## Project Structure
 
