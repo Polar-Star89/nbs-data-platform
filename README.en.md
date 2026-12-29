@@ -66,7 +66,7 @@ Stage A (A01–A17, 82 tables / 296,194 values) is completed and merged to `main
 
 | Step | Status | Scope |
 |---|---|---|
-| **Step 1 · Data Foundation** | Planned, not started | N01–N07: `data/` backup, central DB, auto-merge, `_converted` tables, delete & 30-day recycle bin, review UI, migrate 82 tables (+19 annual population tables check) |
+| **Step 1 · Data Foundation** | Planned, not started | N01–N07: `data/` backup, central DB, auto-merge, cleaning & unit conversion, delete & 30-day recycle bin, review UI, migrate 82 tables (+19 annual population tables check) |
 | **Step 2 · Full-Site Catalog & Selection** | Planned, not started | N08–N09: remove the 10-category limit to read the full-site catalog (test "Industry" first), hierarchical selection UI for whole tables |
 | **Step 3 · Multi-User Support** | Planned, not started | N10–N13: user accounts & devices, company-wide queued fetching, upload & offline sync aggregation, cloud deployment & daily backups |
 | **Step 4 · Data Governance & Retrieval** | Planned, not started | Retains B05–B07, B10 & C01–C09: indicator dictionary, classification tree, same-scope mapping, combined query, quality checks & standard data API (B08/B09 succeeded by N04/N02/N07) |

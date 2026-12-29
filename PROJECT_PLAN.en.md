@@ -18,7 +18,7 @@
 | Normal revisions | Automatically apply the new value and keep a modification log of the old value |
 | Anomalous revisions | Do not take effect yet; keep using the old value and wait for the Project Lead's review |
 | Blanks, "--", text | When a value already exists in the database, keep the existing value and mark it |
-| Units and statistical scope | Split into two tables. The raw table stores only official NBS raw values without conversion. When conversion is needed, generate a separate table named `<original_name>_converted` with the conversion formula documented. Conflicting cases are not converted until confirmed by the Project Lead |
+| Units and statistical scope | Keep downloaded NBS JSON files unchanged as the raw source of truth. Store only one cleaned copy per table in the database (no `_converted` table); each row records `value` (for analysis), `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original` / `unit_converted` / `needs_review`), and `note` (conversion basis / scope explanation). For conflicting units, `value` holds the official raw value with `status` set to `needs_review` (filter out before analysis) until confirmed by the Project Lead |
 | Multi-device fetching | Only one device fetches at a time; others queue. If one device is rate-limited/blocked by the official site, all fetching stops and resumes only after the Project Lead confirms |
 | Deletion | Delete unwanted data directly. It goes to the recycle bin first, can be restored within 30 days, and is automatically purged upon expiration. Anyone can re-fetch it |
 
@@ -40,31 +40,37 @@
 <a id="n02"></a>
 
 **N02 Central Database** (Not Started)
-- Do: Build a new central database where each value records source table, fetch batch, collector, device, timestamp, raw value, raw unit, and status. Store timestamps uniformly so chronological order is unambiguous across time zones.
+- Do: Build a new central database where each value records source table, fetch batch, collector, device, timestamp, `value`, `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original` / `unit_converted` / `needs_review`), and `note`. Store timestamps uniformly so chronological order is unambiguous across time zones.
 - Don't: No login, no cloud deployment, no changes to the old database.
 - Acceptance criteria: Any value can be traced back to its fetch batch and original NBS response; chronological ordering across different time zones is accurate; importing the same data twice produces no duplicates.
 
 <a id="n03"></a>
 
-**N03 Auto-Merge** (Not Started, depends on N02)
-- Do: Merge according to the rules above and hold anomalous revisions.
+**N03 Auto-Merge** (Not Started, depends on N02, N04)
+- Do: Check and convert units per N04 first, then compare old and new values and merge according to the rules above, holding anomalous revisions so unit changes are not mistaken for value revisions.
 - Don't: No network requests; do not automatically decide whether two indicator codes represent the same indicator.
 - Acceptance criteria: Tests cover all six cases—early data, addition, unchanged, revision, empty/placeholder, and anomaly; uploading newer then older or older then newer yields the same result; the UI separately displays "was this fetch complete?" and "are there values after merge?".
 
 <a id="n04"></a>
 
-**N04 Generate Converted Tables** (Not Started, depends on N02, N03)
+**N04 Cleaning & Unit Conversion** (Not Started, depends on N02)
 - Do:
-  - Save the raw table immediately after fetching with only official NBS raw values; the conversion program must not modify it.
-  - Check units and statistical scope; where inconsistencies exist across periods, create a new table named `<original_name>_converted`.
-  - The new table includes all years with units standardized to the latest unit. Each row records: official raw value, raw unit, converted value, new unit, formula, basis/reference, and whether it was converted.
-  - When the raw table receives new data, regenerate the converted table from the raw table.
-  - Do not generate a second table for tables that do not need conversion.
-- Scope / Caliber: Calculate only when an official formula or coefficient exists. Otherwise, leave numbers unchanged and mark in the new table from which year the scope differs.
-- Don't: Do not modify the raw table; do not invent coefficients; do not treat price-index base periods as unit conversions; do not auto-convert weight to volume (e.g., beer changing from 10,000 tons `万吨` to 10,000 kiloliters `万千升`).
+  - Keep downloaded NBS JSON files unchanged as the raw source of truth for verification and re-cleaning.
+  - Store only one cleaned copy per table in the database (no `_converted` table); standardize all years to the latest unit and record in each row: `value` (for analysis), `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original`: unconverted; `unit_converted`: auto-converted unit; `needs_review`: conflicting units, pending Project Lead confirmation), and `note` (conversion basis / scope explanation).
+  - For conflicting units, set `value` to the official raw value and `status` to `needs_review` (filter out before analysis).
+  - Whenever cleaning rules change or new data arrives, always re-clean and recompute from the JSON raw values.
+- Scope / Caliber: Calculate only when an official formula or coefficient exists. Otherwise, leave numbers unchanged and record in `note` from which year the scope differs.
+- Don't: Do not modify raw JSON files; do not invent coefficients; do not treat price-index base periods as unit conversions; do not auto-convert weight to volume (e.g., beer changing from 10,000 tons `万吨` to 10,000 kiloliters `万千升`).
 - Must read the official indicator description (`指标说明`), not just the unit column. Example: the official site lists the unit column for cigarette production (`卷烟产量`) from 1998 to 2003 as `亿支` (100 million cigarettes), whereas the description states it was `万箱` (10,000 cases) in 2003 and earlier.
 - Cigarette formula: `亿支 = 万箱 × 5` (100 million cigarettes = 10,000 cases × 5). Basis: Caishui [2001] No. 91 (`财税〔2001〕91 号`) "per standard case (50,000 cigarettes, same below)" (`每标准箱（50000支，下同）`, i.e., 1 case = 50,000 cigarettes).
-- Acceptance criteria: The raw table is byte-identical before and after generating the converted table; cigarette production for 2003 is `3,580.86` in the raw table and `17,904.30` `亿支` (100 million cigarettes) in the converted table with the formula recorded; from 2004 onward, both tables have identical values; deleting and regenerating the converted table produces the exact same result; all `217` conflicting `亿元/元` (100 million yuan / yuan) values are listed and left unconverted.
+- Example:
+
+| Year | value | unit | raw_value | raw_unit | formula | status |
+|---|---:|---|---:|---|---|---|
+| 2003 | 17,904.30 | 亿支 | 3,580.86 | 万箱 | 万箱 × 5 | unit_converted |
+| 2004 | 18,736.35 | 亿支 | 18,736.35 | 亿支 | None | original |
+
+- Acceptance criteria: JSON files are byte-identical before and after cleaning; the 2003 cigarette production row has `raw_value` `3,580.86` (`万箱`), `value` `17,904.30` (`亿支`), and the formula recorded; from 2004 onward, `value` equals `raw_value`; re-cleaning from JSON produces the exact same result; all `217` conflicting `亿元/元` (100 million yuan / yuan) values are marked `needs_review` without conversion; each table has only one copy in the database.
 
 <a id="n05"></a>
 
@@ -85,7 +91,7 @@
 **N07 Migrate Existing Data** (Not Started, depends on N01–N04)
 - Do: Regenerate the new database from archived official NBS raw responses; verify the extra 19 annual population tables before including them; carry over the suspicious-data list.
 - Don't: Do not directly copy the old database; do not delete the old database.
-- Acceptance criteria: Zero difference across all `82` tables and `296,194` values compared to the old database; separate verification report produced for the `19` extra tables.
+- Acceptance criteria: Zero difference across all `82` tables and `296,194` `raw_value` entries compared to the old database; separate verification report produced for the `19` extra tables.
 
 #### Step 2: Full-Site Catalog & Selection
 
