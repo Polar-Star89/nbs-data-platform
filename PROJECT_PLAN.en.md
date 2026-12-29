@@ -9,7 +9,64 @@
 2026-12-29. This plan is approved. Tasks N01 through N09 have not started yet; development will begin upon notice from the Project Lead. Completed Stage A deliverables are preserved as the foundation.
 
 ### 1. Overall Design
-Fetching, cleaning, and merging all run on the Project Lead's computer. After verification, the cleaned database is uploaded to the cloud. Staff log into the web UI to view, filter, and download CSVs, with no permission to modify data. The cloud holds only a read-only copy—if anything breaks, simply re-upload; the cloud server never accesses the NBS website.
+Fetching, cleaning, and merging all run on the Project Lead's computer. After verification, the cleaned database will later be uploaded to the cloud; staff log into the web UI to view, filter, and download CSVs, with no permission to modify data. The cloud holds only a read-only copy—if anything breaks, simply re-upload; the cloud server never accesses the NBS website.
+
+**Current Priority**: Focus first on local collection and data accuracy; cloud upload and the staff web UI ([N09](#n09)) are deferred until collection is stable and the Project Lead gives notice to proceed.
+
+#### Architecture
+
+```mermaid
+flowchart TB
+  NBS["NBS Website"]
+  subgraph L["Admin Computer"]
+    UI["Local Web UI: Overview, Catalog, Tasks, Pending Review, Data Viewer, Schedules, Settings"]
+    C["Fetcher: Python + requests"] --> J[("Raw JSON Drafts (Immutable)")]
+    J --> X["Cleaning & Conversion"] --> M["Merge"] --> DB[("Local SQLite")]
+    M <--> R["Pending Review"]
+    DB --> U["Uploader: Compress, Verify, SSH (Later)"]
+    UI -.Control & View.-> C
+    UI -.-> R
+    UI -.-> DB
+  end
+  subgraph S["Cloud Server: Lightsail (Later)"]
+    COPY[("Read-Only DB Copy")]
+    F["Flask: Login, Query, CSV"]
+    ACC[("Account DB (Separate File)")]
+    H["Caddy: HTTPS"]
+    F <--> COPY
+    F <--> ACC
+    H <--> F
+  end
+  NBS --> C
+  U -->|Encrypted Upload (Later)| COPY
+  E["Staff or Admin Browser (Later)"] <--> H
+```
+
+#### Flowchart
+
+```mermaid
+flowchart TD
+  A["Select tables to fetch"] --> B["Fetch & save JSON"] --> C{"Fetch complete?"}
+  C -->|No| B1["Continue or retry"] --> B
+  C -->|Yes| D["Read indicator descriptions & identify actual unit per year"] --> E{"Unit clear?"}
+  E -->|Yes| G["Convert to latest unit, keep raw value & formula"] --> H["Compare with existing data"]
+  E -->|No| E1["Mark needs_review, put raw value in value"] --> H
+  H --> I{"Anomalous change?"}
+  I -->|No| K["Merge into local DB"]
+  I -->|Yes| I1["Keep old value, send to Pending Review"] -->|After admin decision| K
+  K --> L["Local view & CSV download"]
+  L --> N["Admin verifies & clicks Upload (Later)"] --> O{"File intact?"}
+  O -->|No| O1["Re-upload; staff still see old data (Later)"] --> N
+  O -->|Yes| P["Replace cloud data (Later)"] --> Q["Staff login, view, filter & download CSV (Later)"]
+```
+
+#### Tech Stack
+
+| Phase | Components / Choices | Notes |
+|---|---|---|
+| **Current** | Python + `requests`, SQLite, existing `server.py` and native `web/` pages | Local fetching, cleaning, merging, and data viewing all run on the local machine with no separate database server |
+| **Later** | Flask, Caddy (HTTPS), full-file SSH upload, AWS Lightsail | Account DB and statistics DB are kept in separate files; upload replaces only the statistics DB; the "Data Viewer" page and query/CSV logic are shared between local and cloud |
+| **Switch to PostgreSQL when** | PostgreSQL | Switch only if any of these apply: staff also write data, multiple computers fetch concurrently, or multiple cloud servers are needed |
 
 ### 2. Agreed Rules
 
@@ -30,7 +87,18 @@ Fetching, cleaning, and merging all run on the Project Lead's computer. After ve
 - Single value: non-zero becomes 0; sign flips (+/-); differs by roughly a factor of 10, 100, 10,000, or 100,000,000. Hold only this value; update all others as normal.
 - Whole table: more than 20% of existing values changed, or (excluding early data) more than 10% of existing values were not returned this time. Hold the entire table.
 
+<a id="accuracy-check"></a>
+
+#### Collection Accuracy Checks (Required for Every Batch)
+After every collection batch, verify all four checks below; a batch is not complete until all four pass:
+- **Complete**: All expected indicators, regions, and periods are present; list anything missing and do not mark complete.
+- **Accurate DB import**: Compare every number in the JSON against `raw_value` in the database one by one—zero differences.
+- **Matches NBS website**: Randomly spot-check at least 20 numbers per batch across different tables, regions, and years against what the official NBS web page displays; stop and investigate if even one differs.
+- **Accurate conversion**: Recompute `value` from `raw_value` using the recorded formula—results must match.
+
 ### 3. Tasks (N01–N09, All Not Started)
+
+**Task Order**: Work on **N01–N08** now, focusing on local collection and data accuracy; **N09** (cloud upload and staff web UI) is deferred until collection is stable and the Project Lead gives notice to proceed.
 
 #### Step 1: Organize Local Data
 
@@ -44,15 +112,15 @@ Fetching, cleaning, and merging all run on the Project Lead's computer. After ve
 <a id="n02"></a>
 
 **N02 Single-Table Database Schema** (Not Started, depends on N01)
-- Do: Build a new local database with one dataset per table, containing all columns specified above plus source table and fetch timestamp.
+- Do: Build a new local database with one dataset per table, containing all columns specified above plus source table and fetch timestamp; store repeated text such as indicator names and units only once to keep the database size compact.
 - Don't: Do not modify the old database; do not switch to a database service that requires separate installation.
 - Acceptance criteria: Any value can be traced back to which fetch collected it and its corresponding JSON file; importing the same data twice produces no duplicates.
 
 <a id="n03"></a>
 
 **N03 Cleaning & Unit Conversion** (Not Started, depends on N02)
-- Do: Read indicator descriptions to identify the actual unit for each year, convert to the latest unit, and record the formula and basis. Always compute from raw JSON values.
-- Don't: Do not invent coefficients; do not treat price-index base periods as unit conversions; do not auto-convert weight to volume (e.g., beer changing from 10,000 tons `万吨` to 10,000 kiloliters `万千升`).
+- Do: Read indicator descriptions to identify the actual unit for each year, convert to the latest unit, and record the formula and basis; test with the single "Industrial Product Output" (`工业产品产量`) table first; always compute from raw JSON values.
+- Don't: Do not invent coefficients; do not treat price-index base periods as unit conversions; do not auto-convert weight to volume (e.g., beer changing from 10,000 tons `万吨` to 10,000 kiloliters `万千升`); when a unit phrasing in the description cannot be recognized, mark `needs_review` and do not guess.
 - Must read the official indicator description (`指标说明`), not just the unit column. Example: the official site lists the unit column for cigarette production (`卷烟产量`) from 1998 to 2003 as `亿支` (100 million cigarettes), whereas the description states it was `万箱` (10,000 cases) in 2003 and earlier.
 - Cigarette formula: `亿支 = 万箱 × 5` (100 million cigarettes = 10,000 cases × 5). Basis: Caishui [2001] No. 91 (`财税〔2001〕91 号`) "per standard case (50,000 cigarettes, same below)" (`每标准箱（50000支，下同）`).
 - Example:
@@ -73,17 +141,17 @@ Fetching, cleaning, and merging all run on the Project Lead's computer. After ve
 
 <a id="n05"></a>
 
-**N05 Delete & Recycle Bin** (Not Started, depends on N04)
-- Do: Delete selected tables into a recycle bin; restorable within 30 days, automatically purged upon expiration.
+**N05 Data Viewer, Delete & Recycle Bin** (Not Started, depends on N04)
+- Do: Replace the existing "Original Data" page with a local "Data Viewer" page supporting filtering by table, indicator, region, and period, plus CSV download; delete selected tables into a recycle bin; restorable within 30 days, automatically purged upon expiration.
 - Don't: No complex deletion rules; test deletion only on test data during development.
-- Acceptance criteria: Deleted tables no longer appear in the UI; restorable within 30 days; upon expiration, both the database data and corresponding JSON files are purged; tables can be re-fetched after deletion.
+- Acceptance criteria: CSVs open in Excel without garbled Chinese characters, with row counts and values matching the web UI plus units and status; deleted tables no longer appear in the UI; restorable within 30 days; upon expiration, both the database data and corresponding JSON files are purged; tables can be re-fetched after deletion.
 
 <a id="n06"></a>
 
 **N06 Migrate Existing Data** (Not Started, depends on N01–N04)
 - Do: Regenerate the new database from JSON files; verify the extra `19` annual population tables before including them; carry over the suspicious-data list.
 - Don't: Do not directly copy the old database; do not delete the old database.
-- Acceptance criteria: Zero difference across all `82` tables and `296,194` `raw_value` entries compared to the old database; separate verification report produced for the `19` extra tables.
+- Acceptance criteria: Zero difference across all `82` tables and `296,194` `raw_value` entries compared to the old database; separate verification report produced for the `19` extra tables; passes all four checks in [Collection Accuracy Checks](#accuracy-check).
 
 #### Step 2: Select Data to Fetch
 
@@ -92,7 +160,7 @@ Fetching, cleaning, and merging all run on the Project Lead's computer. After ve
 **N07 Full-Site Catalog & Selection** (Not Started, depends on N02)
 - Do: Read the entire official NBS catalog, removing the "10 categories only" limit; display in the official hierarchy with search, checkboxes, whether collected, and the latest period available. Checking an item fetches the whole table. Test with "Industry" (`工业`) first to estimate request count, then request Project Lead approval to read the full site.
 - Don't: No single-indicator fetching.
-- Acceptance criteria: Hierarchy matches the official site; any unread folders are listed; checked count matches actual fetched count; able to locate the table containing cigarette production (`卷烟产量`); renamed, moved, or disappeared tables are flagged.
+- Acceptance criteria: Hierarchy matches the official site; any unread folders are listed; checked count matches actual fetched count; able to locate the table containing cigarette production (`卷烟产量`); renamed, moved, or disappeared tables are flagged; fetched batches pass all four checks in [Collection Accuracy Checks](#accuracy-check).
 
 <a id="n08"></a>
 
@@ -105,10 +173,10 @@ Fetching, cleaning, and merging all run on the Project Lead's computer. After ve
 
 <a id="n09"></a>
 
-**N09 Cloud Upload & Staff Web UI** (Not Started, depends on N05, N06)
+**N09 Cloud Upload & Staff Web UI** (Deferred for Later, depends on N05, N06)
 - Do:
   - Admin clicks "Upload" to upload the verified database in full to the cloud. Replace the old copy only after upload completes and passes verification; if upload fails, staff continue seeing the old data.
-  - Staff log in with their own accounts to view and filter by table, indicator, region, and period, and download CSVs. The web UI displays the data update timestamp. Works in both Chinese and English.
+  - Staff log in with their own accounts, reusing the [N05](#n05) "Data Viewer" page and CSV download logic to view and filter by table, indicator, region, and period, and download CSVs. The web UI displays the data update timestamp. Works in both Chinese and English.
   - Admin can create/disable accounts and reset passwords.
   - Deletions are performed on the admin's local computer, then re-uploaded to remove the data from the cloud.
 - Don't: Staff cannot fetch, modify, delete, or upload; no Excel format export.
