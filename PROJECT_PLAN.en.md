@@ -38,7 +38,7 @@ flowchart TB
     H <--> F
   end
   NBS --> C
-  U -->|Encrypted Upload (Later)| COPY
+  U -->|"Encrypted Upload (Later)"| COPY
   E["Staff or Admin Browser (Later)"] <--> H
 ```
 
