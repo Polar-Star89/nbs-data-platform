@@ -15,11 +15,12 @@ import requests
 
 import catalog
 import client
+import config
 import lock
 import storage
-from catalog import compare, crawl_tree, load_tables, old_nodes, read_nodes, tables_in
+from catalog import compare, crawl_tree, load_tables, old_nodes, read_nodes, tables_in, tree_summary
 from client import RequestFailed
-from config import DATABASES
+from config import CATEGORIES, DATABASES
 from test_fetcher import FakeWebsite, ok, reply
 
 OLD_FILES = {code: Path(__file__).parent / "data" / f"catalog_{code}.json" for code in DATABASES}
@@ -64,8 +65,8 @@ class FakeCatalog(FakeWebsite):
         self.asked.append(params["pid"])
         return ok(copy.deepcopy(self.site.get(params["pid"], [])))
 
-    def nodes(self):
-        return read_nodes(crawl_tree("3"))
+    def nodes(self, categories=CATEGORIES):
+        return read_nodes(crawl_tree("3", categories=categories))
 
     def run_main(self, *args):
         out = io.StringIO()
@@ -80,11 +81,12 @@ class FakeCatalog(FakeWebsite):
 
 class TestTree(FakeCatalog):
     def test_everything_is_kept_as_it_is(self):
-        tree = crawl_tree("3")
+        # 显式传入旧 10 类列表验证历史白名单兼容 / Explicit legacy list verifies historical snapshot compatibility
+        tree = crawl_tree("3", categories=CATEGORIES)
         # 每个打开的文件夹都和网站的响应完全一样，包括顺序、空格和用不到的字段
         self.assertEqual(items_in(tree), {k: x for k, x in SITE.items() if k != "f9"})
         # 每个文件夹只请求一次，没选的类别不打开，但还在目录树里
-        self.assertEqual(self.asked, ["", "root", "f2", "f3", "f1"])
+        self.assertEqual(self.asked, ["", "root", "f2", "f1", "f3"])
         nodes = read_nodes(tree)
         self.assertEqual(list(nodes), ["root", "f2", "t3", "f3", "t2", "t1", "f9", "f1", "t0"])
         self.assertEqual((nodes["f9"]["type"], nodes["f9"]["opened"]), ("folder", False))
@@ -95,7 +97,7 @@ class TestTree(FakeCatalog):
         storage.save_tree(tree)
         self.assertEqual(storage.read_file(storage.list_trees("3")[0]), tree)
         tables = load_tables("3")
-        self.assertEqual([t["id"] for t in tables], ["t3", "t2", "t1", "t0"])
+        self.assertEqual([t["id"] for t in tables], ["t3", "t2", "t1", "t9", "t0"])
         self.assertEqual(tables[2], {"id": "t1", "path": "年度数据 / 价格指数 / 表一", "explain": "说明\n第二行",
                                      "code": "3", "root_id": "root"})
 
@@ -142,7 +144,7 @@ class TestTree(FakeCatalog):
     def test_table_in_two_folders_counts_once(self):
         self.site["f1"] = [leaf("t1", "表一")]
         tree = crawl_tree("3")
-        self.assertEqual([t["id"] for t in tables_in(tree)], ["t3", "t2", "t1", "t0"])
+        self.assertEqual([t["id"] for t in tables_in(tree)], ["t3", "t2", "t1", "t9", "t0"])
         self.assertEqual(read_nodes(tree)["t1"]["parents"], ["f2", "f1"])
 
     def test_bad_catalog_is_refused(self):
@@ -214,9 +216,9 @@ class TestCommand(FakeCatalog):
 
     def test_update_keeps_old_files(self):
         code, text = self.run_main("--update", "3", "3")
-        self.assertEqual((code, len(storage.list_trees("3")), len(self.asked)), (0, 1, 5))
-        self.assertIn("4 tables, 5 folders", text)
-        self.assertIn("1 folders not opened: 工业", text)
+        self.assertEqual((code, len(storage.list_trees("3")), len(self.asked)), (0, 1, 6))
+        self.assertIn("5 unique tables (5 mounts), 5 opened folders, mode=all", text)
+        self.assertIn("0 folders not opened: none", text)
         self.assertIn("1 empty folders: 年度数据 / 人口", text)
         first = storage.list_trees("3")[0].read_bytes()
         self.site["f1"] = [leaf("t5", "新表")]
@@ -356,8 +358,8 @@ class TestCompare(FakeCatalog):
         self.assertEqual({what for what, *_ in compare(old_nodes([]), nodes)}, {"read for the first time"})
 
     def test_old_catalog_file(self):
-        # 旧目录只有表和路径，只比较表
-        nodes, tables = self.nodes(), tables_in(crawl_tree("3"))
+        # 旧目录只有表和路径，只比较表（用旧白名单快照模拟未读类别） / Compare legacy snapshot with unopened folder
+        nodes, tables = self.nodes(categories=CATEGORIES), tables_in(crawl_tree("3", categories=CATEGORIES))
         self.assertEqual(compare(old_nodes(tables), nodes), [])
         tables[0]["path"] = "年度数据 / 价格指数 / 旧名"
         tables[1]["id"] = "gone"
@@ -366,6 +368,158 @@ class TestCompare(FakeCatalog):
         self.assertEqual({(what, key) for what, _, key, _ in compare(old_nodes(tables), nodes)},
                          {("paths changed", "t3"), ("removed", "gone"), ("added", "t2"), ("explain changed", "t1"),
                           ("not read this time", "t9")})
+
+
+class TestN07AutoDiscovery(FakeCatalog):
+    def test_auto_discovers_all_and_new_renamed_categories(self):
+        # 取消白名单后：工业、新增分类、改名分类及 4 层深子目录全部自动发现并递归 / Auto-discover all levels
+        self.site = {
+            "": [folder("root", "年度数据")],
+            "root": [folder("f_ind", "工业"), folder("f_new", "数字经济新类别"), folder("f_ren", "人口（新名）")],
+            "f_ind": [folder("f_ind_sub", "工业产品产量")],
+            "f_ind_sub": [folder("f_ind_leaf_dir", "烟草制品")],
+            "f_ind_leaf_dir": [leaf("t_cig", "卷烟产量")],
+            "f_new": [leaf("t_new", "算力规模")],
+            "f_ren": [leaf("t_pop", "总人口")],
+        }
+        with patch("fetcher.fetch_table", side_effect=AssertionError("must not fetch table data")):
+            code, out = self.run_main("--update", "3")
+        self.assertEqual(code, 0, out)
+        tree = next(catalog.good_trees("3"))
+        self.assertIsNone(tree["categories"])
+        self.assertEqual(tree["mode"], "all")
+        tables = {t["id"]: t["path"] for t in tables_in(tree)}
+        self.assertEqual(tables, {
+            "t_cig": "年度数据 / 工业 / 工业产品产量 / 烟草制品 / 卷烟产量",
+            "t_new": "年度数据 / 数字经济新类别 / 算力规模",
+            "t_pop": "年度数据 / 人口（新名） / 总人口",
+        })
+
+    def test_batch_limit_150_and_resume_matches_full_crawl(self):
+        # 180 个节点 + 单批上限 150 -> 分两批断点续采，结果与一次全抓一致 / 180 nodes with 150 cap and resume
+        self.site = {"": [folder("root", "年度数据")], "root": []}
+        for i in range(178):
+            fid = f"d{i:03d}"
+            self.site["root"].append(folder(fid, f"分类{i:03d}"))
+            self.site[fid] = [leaf(f"t{i:03d}", f"表{i:03d}")]
+        self.assertEqual(len(self.site), 180)
+        # 批 1：严格停在 150 次 / Batch 1 stops strictly at 150 requests
+        code1, out1 = self.run_main("--update", "3", "--max-requests", "150")
+        self.assertEqual(code1, 1)
+        self.assertEqual(len(self.asked), 150)
+        self.assertEqual(storage.list_trees("3"), [])
+        self.assertIsNotNone(storage.load_catalog_draft("3"))
+        self.assertIn("150/150", out1)
+        # 批 2：续采剩下 30 次并发布完整树 / Batch 2 resumes remaining 30 and publishes
+        code2, out2 = self.run_main("--update", "3", "--max-requests", "150", "--resume")
+        self.assertEqual(code2, 0, out2)
+        self.assertEqual(len(self.asked), 180)
+        self.assertIsNone(storage.load_catalog_draft("3"))
+        resumed_tree = next(catalog.good_trees("3"))
+        full_tree = crawl_tree("3")
+        self.assertEqual(tables_in(resumed_tree), tables_in(full_tree))
+        self.assertEqual(len(tables_in(resumed_tree)), 178)
+
+    def test_retries_count_toward_max_requests(self):
+        # 临时错误重试次数必须计入 --max-requests 总上限 / Retries must count toward --max-requests cap
+        self.site = {
+            "": [folder("root", "年度数据")],
+            "root": [folder("f1", "工业"), folder("f2", "能源"), folder("f3", "金融")],
+            "f1": [leaf("t1", "表一")], "f2": [leaf("t2", "表二")], "f3": [leaf("t3", "表三")],
+        }
+        calls = {"n": 0}
+
+        def flaky(method, url, params, **_):
+            calls["n"] += 1
+            self.asked.append(params["pid"])
+            # 第 3、4、5 次返回临时 503 触发重试 / Force retries on requests 3-5
+            if calls["n"] in (3, 4, 5):
+                return reply({}, 503)
+            return ok(copy.deepcopy(self.site.get(params["pid"], [])))
+
+        self.request.side_effect = flaky
+        code, out = self.run_main("--update", "3", "--max-requests", "5")
+        self.assertEqual(code, 1)
+        # 含重试总请求数绝不超过 5 / Total HTTP requests including retries never exceed 5
+        self.assertEqual(calls["n"], 5)
+        self.assertEqual(storage.list_trees("3"), [])
+        self.assertIsNotNone(storage.load_catalog_draft("3"))
+        self.assertIn("5/5", out)
+        # 恢复正常后 --resume 补全且清除草稿 / Resume finishes once healthy
+        self.request.side_effect = self.answer
+        code2, out2 = self.run_main("--update", "3", "--max-requests", "45", "--resume")
+        self.assertEqual(code2, 0, out2)
+        self.assertIsNone(storage.load_catalog_draft("3"))
+        self.assertEqual(len(tables_in(next(catalog.good_trees("3")))), 3)
+
+    def test_category_probe_and_no_fetcher_and_max_cap(self):
+        self.site = {
+            "": [folder("root", "年度数据")],
+            "root": [folder("f_ind", "工业"), folder("f_fin", "金融")],
+            "f_ind": [leaf("t_cig", "卷烟产量")],
+            "f_fin": [leaf("t_fin", "贷款")],
+        }
+        with patch("fetcher.fetch_table", side_effect=AssertionError("must not fetch table data")):
+            code, out = self.run_main("--update", "3", "--category", "工业", "--max-requests", "45")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.asked, ["", "root", "f_ind"])
+        stats = tree_summary(next(catalog.good_trees("3")))
+        self.assertEqual(stats["mode"], "partial")
+        self.assertEqual([c["name"] for c in stats["closed_folders"]], ["金融"])
+        # 超过 150 或 <=0 直接参数错误返回 2 / Reject out-of-range --max-requests
+        for bad in ("0", "151", "-1", "abc"):
+            self.assertEqual(self.run_main("--update", "3", "--max-requests", bad)[0], 2)
+
+    def test_failed_folder_keeps_draft_until_resume(self):
+        self.site = {
+            "": [folder("root", "年度数据")],
+            "root": [folder("f1", "工业"), folder("f2", "能源")],
+            "f1": [leaf("t1", "表一")], "f2": [leaf("t2", "表二")],
+        }
+
+        def fail_f2(method, url, params, **_):
+            if params["pid"] == "f2":
+                return reply({}, 503)
+            return ok(copy.deepcopy(self.site.get(params["pid"], [])))
+
+        self.request.side_effect = fail_f2
+        code, _ = self.run_main("--update", "3", "--max-requests", "45")
+        self.assertEqual(code, 1)
+        self.assertEqual(storage.list_trees("3"), [])
+        draft = storage.load_catalog_draft("3")
+        self.assertEqual([f["id"] for f in draft["failed_folders"]], ["f2"])
+        self.request.side_effect = self.answer
+        code2, out2 = self.run_main("--update", "3", "--max-requests", "45", "--resume")
+        self.assertEqual(code2, 0, out2)
+        self.assertIsNone(storage.load_catalog_draft("3"))
+        self.assertEqual({t["id"] for t in tables_in(next(catalog.good_trees("3")))}, {"t1", "t2"})
+
+    def test_catalog_refresh_never_expands_saved_plans(self):
+        import updates
+        storage.save_tree(crawl_tree("3", categories=CATEGORIES))
+        plan = updates.save_plan("核心表", {"tables": ["3:t1"]})
+        plan_path = config.HOME / "plans.json"
+        before = plan_path.read_bytes()
+        # 刷新目录发现工业及全新分类 / Catalog refresh discovers new categories
+        self.site["root"].append(folder("f_new", "数字经济"))
+        self.site["f_new"] = [leaf("t_new", "数据要素")]
+        code, out = self.run_main("--update", "3")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(plan_path.read_bytes(), before)
+        self.assertEqual(updates.list_plans()[0]["tables"], plan["tables"])
+
+    def test_401_403_429_still_stop_immediately_and_save_draft(self):
+        for status in (401, 403, 429):
+            with self.subTest(status=status):
+                self.request.side_effect = None
+                self.request.reset_mock()
+                self.request.return_value = reply({}, status)
+                code, out = self.run_main("--update", "3", "--max-requests", "45")
+                self.assertEqual((code, self.request.call_count), (1, 1))
+                self.assertIn("Stopped", out)
+                self.assertIsNotNone(storage.load_catalog_draft("3"))
+                storage.remove_catalog_draft("3")
+                lock.clear_block(lock.read_block())
 
 
 @unittest.skipUnless(all(p.exists() for p in OLD_FILES.values()), "the old catalog files are not in data/")

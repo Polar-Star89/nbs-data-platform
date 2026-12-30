@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
+import catalog
 import pages
 import server
 import lock
@@ -30,6 +31,7 @@ import storage
 import tasks
 import updates
 from tasks import FINISHED, PAUSED, RUNNING
+from test_catalog import folder, leaf
 from test_fetcher import ok, reply
 from test_pages import FakePages
 from test_service import full_disk
@@ -71,7 +73,7 @@ class Browser:
     一个打开的网页。run() 在里面运行 JavaScript，storage 是浏览器记住的内容。
     """
     def __init__(self, port, storage=None):
-        self.port, self.sent, self.problems, self.offline = port, [], [], False
+        self.port, self.sent, self.problems, self.offline, self.hang_paths, self.fail_paths = port, [], [], False, set(), {}
         page = ReadPage()
         page.feed((HERE / "web" / "index.html").read_text(encoding="utf-8"))
         self.process = subprocess.Popen([ENGINE, HERE / "test_page.js"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
@@ -94,7 +96,12 @@ class Browser:
             message = json.loads(line)
             if "fetch" in message:
                 self.sent.append(f"{message['method']} {message['fetch']}")
-                self.send({"offline": True} if self.offline else self.ask(message))
+                if message["fetch"] in self.hang_paths:
+                    self.send({"hang": True})
+                elif message["fetch"] in self.fail_paths:
+                    self.send(self.fail_paths[message["fetch"]])
+                else:
+                    self.send({"offline": True} if self.offline else self.ask(message))
             elif "problem" in message:
                 self.problems.append(message["problem"])
             elif "error" in message:
@@ -255,6 +262,88 @@ class TestChoosing(TestPage):
         self.assertEqual(len(updates.list_plans()), 1)
         self.page.press("saved-plans-list", "再点一次确认删除")
         self.assertEqual(updates.list_plans(), [])
+
+    def test_n07_catalog_summary_latest_period_and_changes(self):
+        # 采集 t1（无数据库也应从本地归档提取最新期 2025）/ Archive t1 without DB so latest_period comes from local archive
+        self.fetch("t1")
+        # 更新目录：自动发现工业及全新分类、重命名表三、移除表四 / Auto-discover new/renamed/removed items
+        self.site = {
+            "": [folder("root", "年度数据")],
+            "root": [folder("f1", "人口"), folder("f9", "工业"), folder("f_new", "数字经济")],
+            "f1": [leaf("t1", "表一"), leaf("t2", "表二"), folder("f2", "分类")],
+            "f2": [leaf("t3", "表三（新名）"), leaf("t2", "表二")],
+            "f9": [leaf("t_cig", "卷烟产量")],
+            "f_new": [leaf("t_new", "算力")],
+        }
+        self.request.side_effect = self.answer
+        storage.save_tree(catalog.crawl_tree("3"))
+        # 保存一个草稿失败目录，验证前端显式列出 / Save a draft with a failed folder on DB 1
+        storage.save_catalog_draft("1", {
+            "code": "1", "mode": "all", "categories": None, "top_id": "r1",
+            "updated_at": "2026-12-30T12:00:00.000000", "folders": [], "queue": [["f_wait", "月度 / 能源"]],
+            "failed_folders": [{"id": "f_bad", "path": "月度 / 金融", "error": "Status Code: 503"}], "seen_ids": [],
+        })
+        plan = updates.save_plan("Plan One", {"tables": ["3:t1"]})
+        self.page.go("catalog")
+        self.expand()
+        summary_text = self.page.text("catalog-health-summary")
+        self.assertIn("目录表数（去重）", summary_text)
+        self.assertIn("已归档：1", summary_text)
+        self.assertIn("失败目录：1", summary_text)
+        self.assertIn("待续采：1", summary_text)
+        self.assertIn("多处挂载：1", summary_text)
+        self.assertIn("卷烟产量", self.page.text("catalog-tree-container"))
+        self.assertIn("至 2025", self.page.text("catalog-tree-container"))
+        self.assertIn("表三（新名）", self.page.text("catalog-tree-container"))
+        self.assertIn("表四", summary_text)
+        # 刷新目录绝不自动扩展已保存方案 / Refresh never auto-expands saved plans
+        self.assertEqual(updates.list_plans()[0]["tables"], plan["tables"])
+        # 切换英文后非原文区域无中文 / No stray Chinese outside data-raw-source in English mode
+        self.page.click("btn-lang-toggle")
+        self.assertIn("thru 2025", self.page.text("catalog-tree-container"))
+        self.assertIn("Failed folders: 1", self.page.text("catalog-health-summary"))
+        chinese = """document.all().filter((x) => x.tagName === '#TEXT' && /[\\u4e00-\\u9fff]/.test(x.text)).filter((x) => {
+            for (let n = x; n; n = n.parentElement) { if ('data-raw-source' in n.attributes || n.tagName === 'SCRIPT' || n.attributes.id === 'btn-lang-toggle' || n.attributes.id === 'setting-language' || n.attributes.id === 'toast-region') return false; }
+            return true; }).map((x) => x.text)"""
+        self.assertEqual(self.page.run(chinese), [])
+
+    def test_api_timeout_abort_and_clear_timer(self):
+        # 模拟 fetch 挂起：触发 AbortController 超时返回 TIMEOUT 且定时器被清理
+        # Hanging fetch triggers AbortController timeout and clears timer in finally
+        self.page.hang_paths.add("/api/catalog/tree")
+        self.page.run("globalThis._toErr = null; globalThis._timersBefore = timers.length; NBS_API.catalogTree(50).catch((e) => { globalThis._toErr = e; }); null")
+        self.assertEqual(self.page.run("timers.length - globalThis._timersBefore"), 1)
+        self.page.run("tick(50); null")
+        self.assertEqual(self.page.run("globalThis._toErr && globalThis._toErr.code"), "TIMEOUT")
+        self.assertEqual(self.page.run("timers.length - globalThis._timersBefore"), 0)
+
+    def test_catalog_stale_banner_and_recovery(self):
+        # 先正常加载目录，再注入 /api/catalog/tree 500 失败 -> 显示旧缓存横幅且顶栏不再显示已连接
+        # Load catalog normally, then fail /api/catalog/tree -> stale banner + offline topbar, clears on recovery
+        self.page.go("catalog")
+        self.expand()
+        self.assertTrue(self.page.run("$('catalog-stale-banner').hidden"))
+        self.assertEqual(self.page.text("topbar-api-status"), "后端已连接")
+        # 注入 500 错误 / Inject HTTP 500 JSON error
+        self.page.fail_paths["/api/catalog/tree"] = {"error": {"code": "INTERNAL", "field": "server", "message": "boom"}}
+        self.page.go("catalog")
+        self.assertFalse(self.page.run("$('catalog-stale-banner').hidden"))
+        self.assertIn("旧缓存", self.page.text("catalog-stale-banner"))
+        self.assertIn("boom", self.page.text("catalog-stale-banner"))
+        self.assertEqual(self.page.text("topbar-api-status"), "后端未连接")
+        self.assertIn("表一", self.page.text("catalog-tree-container"))  # 旧树保留 / old tree retained
+        # 轮询 /api/block 成功后也不能误恢复为绿色已连接 / poll must not falsely reset topbar to online
+        self.page.run("tick(2000); null")
+        self.assertEqual(self.page.text("topbar-api-status"), "后端未连接")
+        # 切英文时横幅同步翻译 / Switching language translates the banner
+        self.page.click("btn-lang-toggle")
+        self.assertIn("showing cached tree", self.page.text("catalog-stale-banner"))
+        self.assertIn("Backend not connected", self.page.text("topbar-api-status"))
+        # 恢复正常后再刷新 -> 横幅隐藏且顶栏恢复 / Recovery clears banner and restores topbar
+        self.page.fail_paths.clear()
+        self.page.go("catalog")
+        self.assertTrue(self.page.run("$('catalog-stale-banner').hidden"))
+        self.assertEqual(self.page.text("topbar-api-status"), "Backend connected")
 
 
 class TestWatching(TestPage):

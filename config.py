@@ -10,7 +10,8 @@ from settings import SettingsStore
 # base URL
 BASE = "https://data.stats.gov.cn/dg/website/publicrelease/web/external/"
 
-# 要抓的类别
+# 历史十类快照白名单（仅保留作历史兼容参考，默认全站目录自动发现已不再用它过滤）
+# Legacy 10-category whitelist (kept for historical reference only; default catalog discovery no longer filters by it)
 CATEGORIES = {
     "人口",
     "就业人员和工资", "城镇调查失业率",
@@ -20,6 +21,11 @@ CATEGORIES = {
     "住宿和餐饮业",
     "旅游业",
 }
+
+# 默认全站目录模式：None 表示自动发现各库全部类别并全递归展开 / Default catalog mode: None discovers all categories recursively
+CATALOG_CATEGORIES = None
+# 目录抓取单批请求硬上限（含重试）/ Hard per-run request cap for catalog crawling (including retries)
+CATALOG_MAX_REQUESTS = 150
 
 # 要抓的库
 YEAR = datetime.now().year

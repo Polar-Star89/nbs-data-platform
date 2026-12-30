@@ -6,6 +6,7 @@ Everything comes from the saved files, nothing here asks the website.
 import contextlib
 import functools
 import os
+import sqlite3
 from datetime import datetime
 
 import catalog
@@ -16,8 +17,9 @@ import original
 import service
 import storage
 import tasks
+from clean import parse_period
 from config import DATABASES, data_folder, request_waits
-from fetcher import is_blank
+from fetcher import is_blank, is_special
 from overview import build_overview
 from preview import filter_rows, preview_table
 from schedules import diff_revision_values
@@ -27,6 +29,98 @@ from settings import SettingsStore
 OLD = "old"             # data/raw 里的旧文件没有版本号 / the old files have no version
 GRID_PERIODS = 12       # 表格视图一页显示几个期间 / periods on one page of the grid
 MAX_CHANGES = 200       # 版本差异最多列出几处，总数照实显示 / how many changes are listed, the total is always given
+
+
+def _db_table_meta():
+    """
+    Read imported table keys and latest valid period from the local SQLite database in read-only mode.
+    只读查询本地 SQLite 数据库中的已入库表清单和最新有效期间，绝不联网或建库。
+    """
+    db_path = storage.DATA / config.DB_FILE.name
+    imported, periods = set(), {}
+    if not db_path.exists():
+        return imported, periods
+    try:
+        with contextlib.closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as conn:
+            for source, table_id in conn.execute("SELECT source, table_id FROM source_tables"):
+                imported.add((source, table_id))
+            for source, table_id, period in conn.execute(
+                "SELECT source, table_id, MAX(period_std) FROM data_values WHERE status = 'valid' GROUP BY source, table_id"
+            ):
+                if period:
+                    periods[(source, table_id)] = period
+    except (sqlite3.Error, OSError):
+        pass
+    return imported, periods
+
+
+@functools.lru_cache(maxsize=500)
+def _archive_latest_period(code, table_id, root_id, version, stamp):
+    """
+    Find the latest non-blank period from a locally saved version or legacy raw file (cached).
+    从本地归档版本或旧 raw 文件提取最新非空期间（按版本签名缓存，不联网）。
+    """
+    table = {"code": code, "id": table_id, "root_id": root_id, "path": None}
+    try:
+        if version == OLD:
+            doc = storage.read_file(storage.table_file(table))
+        else:
+            doc = storage.load_version(storage.table_folder(table) / version)
+    except Exception:
+        return None
+    codes = set()
+    for batch in doc.get("results", []):
+        for period in batch:
+            pcode = period.get("code")
+            if pcode and any(not is_blank(v.get("value")) and not is_special(v.get("value")) for v in period.get("values", [])):
+                codes.add(pcode)
+    if not codes:
+        return None
+    best = max(codes)
+    return parse_period(best)[0] or best
+
+
+def local_table_meta(tables):
+    """
+    Return {(code, table_id): {"archived", "imported", "completeness", "latest_period"}} purely from local files.
+    纯离线汇总每张表的本地状态（归档、入库、完整性、最新数据期），绝不为 latest_period 发任何联网请求。
+    """
+    imported_keys, db_periods = _db_table_meta()
+    result = {}
+    with contextlib.closing(index.open_index()) as conn:
+        for table in tables:
+            key = (table["code"], table["id"])
+            row = index.table_status(conn, table)
+            archived = False
+            completeness = None
+            latest = db_periods.get(key)
+            version_name = None
+            stamp = None
+            if row:
+                archived = True
+                completeness = "failed" if row["problem"] else row["status"]
+                version_name = row["version"]
+                folder = storage.table_folder(table) / version_name
+                if folder.is_dir() and not row["problem"]:
+                    stamp = index.signature(folder)
+            else:
+                path = storage.table_file(table)
+                if path.exists():
+                    archived = True
+                    stat = path.stat()
+                    report = service.old_file_status(*key, table["root_id"], stat.st_size, stat.st_mtime_ns)
+                    completeness = report["status"]
+                    version_name = OLD
+                    stamp = (stat.st_size, stat.st_mtime_ns)
+            if latest is None and archived and version_name and stamp is not None:
+                latest = _archive_latest_period(key[0], key[1], table.get("root_id"), version_name, stamp)
+            result[key] = {
+                "archived": archived,
+                "imported": key in imported_keys,
+                "completeness": completeness,
+                "latest_period": latest,
+            }
+    return result
 
 
 # ---- 首页 / the first page ----

@@ -107,11 +107,13 @@
   async function attempt(action) {
     try {
       const result = await action();
-      setOnline(true);
+      // 目录仍处于刷新失败/旧缓存状态时，其他接口成功不得将其误标回“后端已连接”
+      // Do not flip topbar back to connected while catalog refresh is still stale/failed
+      if (!state.catalogStale) setOnline(true);
       return result;
     } catch (error) {
       if (!error || !error.code) console.error(error);
-      if (error && error.code === "NETWORK") setOnline(false);
+      if (error && (error.code === "NETWORK" || error.code === "TIMEOUT")) setOnline(false);
       toast(errorWithTable(error || {}), "danger");
       return undefined;
     }
@@ -140,7 +142,7 @@
     route: ROUTES.includes(recall(STORAGE.page)) ? recall(STORAGE.page) : "overview",
     online: true,
     overview: null,
-    tree: null, tables: new Map(), selected: new Set(), expanded: new Set(), search: "",
+    tree: null, catalogStale: null, tables: new Map(), selected: new Set(), expanded: new Set(), search: "",
     planName: "", loadedPlan: null, mode: "fill", modeTouched: false, plans: [],
     block: null, disk: null, preflight: null, preflightChoice: null, preflightSubmitting: false, refreshConfirmed: false,
     taskId: savedTask > 0 ? savedTask : null, task: null, tasks: [], logs: [], onlyFailed: false,
@@ -220,16 +222,28 @@
 
   /* ---------- 2. 目录和方案 / catalog and plans ---------- */
 
-  // 读取目录和方案 / load the catalog and the plans
+  // 读取目录和方案：目录刷新失败时回退旧缓存并显式提示，同步更新顶栏连接状态
+  // load catalog and plans; on catalog failure keep old tree with stale banner and mark backend offline
   async function loadCatalog() {
-    const [tree, plans, overview] = await Promise.all([api.catalogTree(), api.plans(), api.overview()]);
+    let tree;
+    try {
+      tree = await api.catalogTree();
+    } catch (error) {
+      state.catalogStale = error || { code: "NETWORK", message: "The backend does not answer" };
+      setOnline(false);
+      renderCatalog();
+      throw error;
+    }
+    state.catalogStale = null;
+    setOnline(true);
     state.tree = tree;
-    state.plans = plans;
-    state.overview = overview;
     state.tables = new Map();
     tree.forEach((db) => walk(db, (item) => state.tables.set(item.key, item)));
     // 目录里已经没有的表不能再选 / tables that are gone cannot be chosen any more
     state.selected = new Set([...state.selected].filter((key) => state.tables.has(key)));
+    const [plans, overview] = await Promise.all([api.plans(), api.overview()]);
+    state.plans = plans;
+    state.overview = overview;
     renderCatalog();
   }
 
@@ -267,10 +281,84 @@
 
   // 显示目录页 / show the catalog page
   function renderCatalog() {
+    renderCatalogStale();
+    renderCatalogSummary();
     renderTree();
     renderPlans();
     document.querySelectorAll('input[name="catalog-mode"]').forEach((radio) => { radio.checked = radio.value === state.mode; });
     if ($("catalog-plan-name").value !== state.planName) $("catalog-plan-name").value = state.planName;
+  }
+
+  // 显示或清除目录刷新失败的旧缓存横幅 / show or clear the stale-catalog banner
+  function renderCatalogStale() {
+    const box = $("catalog-stale-banner");
+    if (!box) return;
+    if (!state.catalogStale) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.hidden = false;
+    box.replaceChildren(
+      el("span", { class: "info-banner-title" }, t("catalog.staleTitle")),
+      el("span", { class: "info-banner-desc" }, t("catalog.staleReason", { reason: errorText(state.catalogStale) }))
+    );
+  }
+
+  // 汇总目录健康信息：未读/失败/空目录、多处挂载、变更和已消失表 / Catalog health and change summary
+  function renderCatalogSummary() {
+    const box = $("catalog-health-summary");
+    if (!box) return;
+    if (!state.tree || !state.tree.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const closed = [], failed = [], empty = [], dupes = [], removed = [], changed = [];
+    let unique = 0, archived = 0, imported = 0, pending = 0;
+    const seenChange = new Set();
+    state.tree.forEach((db) => {
+      const s = db.summary || {};
+      unique += s.unique_table_count || 0;
+      archived += s.archived_count || 0;
+      imported += s.imported_count || 0;
+      pending += s.pending_folders || 0;
+      (s.closed_folders || []).forEach((f) => closed.push({ db: db.key, ...f }));
+      (s.failed_folders || []).forEach((f) => failed.push({ db: db.key, ...f }));
+      (s.empty_folders || []).forEach((f) => empty.push({ db: db.key, ...f }));
+      (s.duplicate_tables || []).forEach((x) => dupes.push({ db: db.key, ...x }));
+      (db.removed_tables || []).forEach((x) => removed.push({ db: db.key, ...x }));
+      walk(db, (tbl) => {
+        if ((tbl.changes || []).length && !seenChange.has(tbl.key)) {
+          seenChange.add(tbl.key);
+          changed.push({ db: db.key, key: tbl.key, path: tbl.path, changes: tbl.changes });
+        }
+      });
+    });
+    const detailBlock = (labelKey, items, renderItem) => items.length
+      ? el("details", { class: "catalog-health-details" },
+          el("summary", {}, t(labelKey, { count: items.length })),
+          el("ul", { class: "catalog-health-list" }, items.map(renderItem)))
+      : null;
+    box.hidden = false;
+    box.replaceChildren(...[
+      el("div", { class: "catalog-health-row" },
+        el("span", {}, t("catalog.summaryUnique", { count: unique })),
+        el("span", {}, t("catalog.summaryArchived", { count: archived })),
+        el("span", {}, t("catalog.summaryImported", { count: imported })),
+        closed.length > 0 && badge(t("catalog.summaryClosed", { count: closed.length }), "warning"),
+        failed.length > 0 && badge(t("catalog.summaryFailed", { count: failed.length }), "danger"),
+        pending > 0 && badge(t("catalog.summaryPending", { count: pending }), "info"),
+        empty.length > 0 && badge(t("catalog.summaryEmpty", { count: empty.length }), "neutral"),
+        dupes.length > 0 && badge(t("catalog.summaryDuplicate", { count: dupes.length }), "neutral"),
+        (changed.length + removed.length) > 0 && badge(t("catalog.summaryChanges", { count: changed.length + removed.length }), "warning")),
+      detailBlock("catalog.detailClosed", closed, (f) => el("li", {}, `${t(`catalog.dbLabel.${f.db}`)} · `, raw(f.path))),
+      detailBlock("catalog.detailFailed", failed, (f) => el("li", {}, `${t(`catalog.dbLabel.${f.db}`)} · `, raw(f.path || f.id || "root"), f.error ? ` — ${i18n.reason(f.error)}` : "")),
+      detailBlock("catalog.detailEmpty", empty, (f) => el("li", {}, `${t(`catalog.dbLabel.${f.db}`)} · `, raw(f.path))),
+      detailBlock("catalog.detailDuplicate", dupes, (x) => el("li", {}, `${t(`catalog.dbLabel.${x.db}`)} · `, raw(x.name), ` (${x.count})`)),
+      detailBlock("catalog.detailRemoved", removed, (x) => el("li", {}, badge(t("change.removed"), "danger"), " ", raw(x.path))),
+      detailBlock("catalog.detailChanges", changed, (x) => el("li", {}, x.changes.map((c) => badge(t(`change.${c}`), c === "added" ? "info" : "warning")), " ", raw(x.path)))
+    ].filter(Boolean));
   }
 
   // 显示目录树和计数 / show the tree and the counts
@@ -294,11 +382,14 @@
   // 树里的一行，展开时带上下级 / one line of the tree, with its children when it is open
   function treeNode(item, known) {
     if (item.type === "table") {
-      const status = known.get(item.key);
+      const status = item.completeness !== undefined && item.completeness !== null ? item.completeness : known.get(item.key);
+      const changeBadges = (item.changes || []).map((c) => badge(t(`change.${c}`), c === "added" ? "info" : "warning"));
+      const periodTag = item.latest_period ? el("span", { class: "tree-period-tag" }, t("catalog.latestPeriod", { period: item.latest_period })) : null;
+      const importTag = item.archived && item.imported === false ? badge(t("catalog.notImported"), "neutral") : null;
       return el("div", { class: "tree-table-row" },
         el("label", { class: "tree-check-label" },
           el("input", { type: "checkbox", checked: state.selected.has(item.key), onchange: (e) => select([item.key], () => e.target.checked) }), raw(item.name)),
-        el("span", { class: "tree-table-meta" }, status && completeBadge(status)));
+        el("span", { class: "tree-table-meta" }, changeBadges, periodTag, importTag, status && completeBadge(status)));
     }
     const isDb = item.type === "database";
     if (item.opened === false) return el("div", { class: "tree-cat-header" }, raw(item.name), " ", badge(t("catalog.notOpened"), "neutral"));
@@ -309,9 +400,20 @@
     box.indeterminate = chosen > 0 && chosen < keys.length;
     const toggle = el("button", { type: "button", class: "tree-toggle-btn", "aria-label": t(open ? "catalog.collapse" : "catalog.expand"), "aria-expanded": String(open),
       onclick: () => { if (!state.expanded.delete(item.key)) state.expanded.add(item.key); renderTree(); } }, open ? "▾" : "▸");
+    const dbSummary = isDb ? (item.summary || {}) : null;
+    const headerBadges = isDb ? el("span", { class: "tree-db-badges" },
+      dbSummary.mode === "all" && badge(t("catalog.allDiscovered"), "success"),
+      dbSummary.mode === "partial" && badge(t("catalog.partialSnapshot"), "neutral"),
+      (dbSummary.closed_folders || []).length > 0 && badge(t("catalog.summaryClosed", { count: dbSummary.closed_folders.length }), "warning"),
+      (dbSummary.failed_folders || []).length > 0 && badge(t("catalog.summaryFailed", { count: dbSummary.failed_folders.length }), "danger"),
+      (dbSummary.pending_folders || 0) > 0 && badge(t("catalog.draftPending", { count: dbSummary.pending_folders }), "info"))
+      : el("span", { class: "tree-db-badges" },
+          (item.changes || []).map((c) => badge(t(`change.${c}`), c === "added" ? "info" : "warning")),
+          (!item.children || !item.children.length) && badge(t("catalog.emptyFolder"), "neutral"));
     return el("div", { class: isDb ? "tree-db-node" : "tree-folder" },
       el("div", { class: isDb ? "tree-db-header" : "tree-cat-header" }, toggle,
         el("label", { class: "tree-check-label" }, box, isDb ? el("span", {}, nameOf(item)) : raw(item.name)),
+        headerBadges,
         el("span", { class: "muted-meta tabular" }, `${chosen} / ${keys.length}`)),
       open && el("div", { class: "tree-children" }, item.children.map((child) => treeNode(child, known))));
   }
@@ -645,7 +747,9 @@
         await loadTasks();
         if (busy && state.route === "overview") await loadOverview();
       }
-      setOnline(true);
+      // 目录仍处于刷新失败/旧缓存状态时，轮询不得将其误标回“后端已连接”
+      // Do not falsely flip topbar back to connected while catalog refresh is still stale/failed
+      if (!state.catalogStale) setOnline(true);
     } catch (error) {
       if (error && error.code === "NETWORK") setOnline(false);
       else console.error(error);
