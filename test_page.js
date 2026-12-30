@@ -94,12 +94,30 @@ const window = globalThis;
 const store = first.storage;
 const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
 const console = { error: (e) => send({ problem: String(e && e.stack ? `${e} ${e.stack}` : JSON.stringify(e)) }) };
+// 兼容假浏览器环境缺少 AbortController 的情况 / Minimal AbortController shim for JavaScriptCore
+if (typeof globalThis.AbortController === "undefined") {
+  globalThis.AbortController = class AbortController {
+    constructor() {
+      this.signal = { aborted: false, listeners: [], addEventListener(name, fn) { if (name === "abort") this.listeners.push(fn); } };
+    }
+    abort() {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      this.signal.listeners.forEach((fn) => fn());
+    }
+  };
+}
 let timers = [];
 globalThis.setTimeout = (action, ms) => { timers.push({ action, ms, id: Math.random() }); return timers[timers.length - 1].id; };
 globalThis.clearTimeout = (id) => { timers = timers.filter((x) => x.id !== id); };
 globalThis.fetch = (path, options) => {
   send({ fetch: path, method: options.method, body: options.body });
   const answer = receive();
+  if (answer.hang) {
+    return new Promise((_resolve, reject) => {
+      if (options.signal) options.signal.addEventListener("abort", () => { const e = new Error("Aborted"); e.name = "AbortError"; reject(e); });
+    });
+  }
   return answer.offline ? Promise.reject(new Error("offline")) : Promise.resolve({ json: () => Promise.resolve(answer) });
 };
 // 让到时间的定时器各运行一次 / run every timer that waits up to this long, once

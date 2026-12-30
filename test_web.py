@@ -148,6 +148,11 @@ class TestWebShellA09(unittest.TestCase):
         self.assertIn("nbs_page", self.app_js)
         self.assertIn("nbs_active_task_id", self.app_js)
         self.assertIn("preflightSubmitting", self.app_js)
+        self.assertIn('id="catalog-stale-banner"', self.index_html)
+        api_js = (WEB_DIR / "api.js").read_text(encoding="utf-8")
+        self.assertIn("AbortController", api_js)
+        self.assertIn("clearTimeout", api_js)
+        self.assertIn('"TIMEOUT"', api_js)
 
     def test_low_window_keeps_the_buttons(self) -> None:
         """窗口再矮，弹窗也不能超出屏幕：中间滚动，标题和按钮不动 / In a low window only the middle part scrolls, title and buttons stay."""

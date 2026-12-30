@@ -977,6 +977,55 @@ body:has(#preflight-modal:not([hidden])) .toast-region {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* N07 目录健康摘要、最新期与变更标签 / Catalog health summary, latest period, and change tags */
+.catalog-health-summary {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.catalog-health-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+
+.catalog-health-details summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.catalog-health-list {
+  margin: 4px 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-secondary);
+}
+
+.tree-period-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.tree-db-badges {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
 .saved-plans-list {

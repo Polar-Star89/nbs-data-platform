@@ -6,19 +6,32 @@
 (function () {
   "use strict";
 
-  // 发一次请求，返回 data，出错时抛出错误 / send one request, return the data or throw the error
-  async function ask(method, path, body) {
+  const DEFAULT_TIMEOUT_MS = 20000;
+
+  // 发一次请求，返回 data，出错时抛出错误（含超时中止与定时器清理）
+  // send one request with AbortController timeout and timer cleanup, return data or throw error
+  async function ask(method, path, body, timeoutMs = DEFAULT_TIMEOUT_MS) {
     let response;
     let answer;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      response = await fetch(path, {
+      const options = {
         method,
         headers: body === undefined ? {} : { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body)
-      });
+      };
+      if (controller) options.signal = controller.signal;
+      response = await fetch(path, options);
       answer = await response.json();
-    } catch (_err) {
+    } catch (err) {
+      const aborted = (err && err.name === "AbortError") || (controller && controller.signal && controller.signal.aborted);
+      if (aborted) {
+        throw { code: "TIMEOUT", field: null, message: "The request timed out" };
+      }
       throw { code: "NETWORK", field: null, message: "The backend does not answer" };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
     if (answer.error) {
       const about = /^\/api\/tables\/([^/?]+)/.exec(path);
@@ -29,13 +42,13 @@
 
   const id = encodeURIComponent;
   // 只读取 / only read
-  const get = (path) => ask("GET", path);
+  const get = (path, timeoutMs) => ask("GET", path, undefined, timeoutMs);
   // 提交内容 / send something
-  const post = (path, body) => ask("POST", path, body || {});
+  const post = (path, body, timeoutMs) => ask("POST", path, body || {}, timeoutMs);
 
   window.NBS_API = {
     overview: () => get("/api/overview"),
-    catalogTree: () => get("/api/catalog/tree"),
+    catalogTree: (timeoutMs) => get("/api/catalog/tree", timeoutMs),
     catalogChanges: () => get("/api/catalog/changes"),
     savedCatalogs: () => get("/api/catalog/saved"),
     savedCatalog: (file) => get(`/api/catalog/saved/${id(file)}`),

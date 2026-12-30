@@ -826,3 +826,42 @@ def load_catalog(code):
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def catalog_draft_file(code):
+    """
+    Path to the resumable catalog draft for one database.
+    单个库的目录断点续采草稿文件路径。
+    """
+    return DATA / "catalog_drafts" / f"{code}.json.gz"
+
+
+def save_catalog_draft(code, draft):
+    """
+    Atomically persist an in-progress catalog draft so interrupted batches can resume.
+    原子保存目录抓取草稿，便于分批或中断后断点续采。
+    """
+    write_file(catalog_draft_file(code), draft)
+
+
+def load_catalog_draft(code):
+    """
+    Load the saved catalog draft of one database, or None if missing or unreadable.
+    读取单个库的目录草稿；不存在或损坏时返回 None。
+    """
+    path = catalog_draft_file(code)
+    if not path.exists():
+        return None
+    try:
+        draft = read_file(path)
+        return draft if isinstance(draft, dict) and draft.get("code") == code else None
+    except Exception:
+        return None
+
+
+def remove_catalog_draft(code):
+    """
+    Remove a completed catalog draft once the validated tree has been saved.
+    完整目录校验并正式落盘后删除对应草稿文件。
+    """
+    catalog_draft_file(code).unlink(missing_ok=True)

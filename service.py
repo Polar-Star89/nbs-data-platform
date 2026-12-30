@@ -47,25 +47,99 @@ class ServiceError(ValueError):
 
 def catalog_tree():
     """
-    The saved catalog as a tree: databases, folders and tables. A key is "database:id".
-    已保存的目录树：库、分类和表。key 是“库编号:编号”。
+    The saved catalog as a tree: databases, folders and tables, enriched with local-only
+    summaries, completeness, latest periods, and changes vs the previous snapshot.
+    A key is "database:id". Never goes online and never touches plans.json.
+    已保存的目录树：库、分类和表，附带本地摘要、完整性、最新期与相对上版的变化。不联网、不改方案。
     """
-    return [database_tree(code) for code in DATABASES]
+    import itertools
+    import pages
+
+    all_tables = catalog.saved_tables()
+    meta_map = pages.local_table_meta(all_tables) if all_tables else {}
+    trees = []
+    for code in DATABASES:
+        db = database_tree(code, include_meta=True, meta_map=meta_map, itertools_mod=itertools)
+        trees.append(db)
+    return trees
 
 
-def database_tree(code):
+def _catalog_diff_map(code, trees):
+    """
+    Compare the newest two good trees (or against the old flat catalog) for table/folder change flags.
+    对比最近两份目录（或旧扁平目录），返回 (节点变更映射, 消失表清单)。
+    """
+    node_changes = {}
+    removed_tables = []
+    if not trees:
+        return node_changes, removed_tables
+    now_nodes = catalog.read_nodes(trees[0])
+    if len(trees) > 1:
+        changes = catalog.compare(catalog.read_nodes(trees[1]), now_nodes)
+    else:
+        old = storage.load_catalog(code)
+        changes = catalog.compare(catalog.old_nodes(old), now_nodes) if old else []
+    for what, kind, node_id, text in changes:
+        if what == "removed" and kind == "table":
+            removed_tables.append({"key": f"{code}:{node_id}", "path": text, "what": what})
+        elif what in ("added", "name changed", "parents changed", "paths changed", "read for the first time"):
+            node_changes.setdefault(node_id, [])
+            if what not in node_changes[node_id]:
+                node_changes[node_id].append(what)
+    return node_changes, removed_tables
+
+
+def database_tree(code, include_meta=False, meta_map=None, itertools_mod=None):
     """
     The tree of one database. Without a saved tree, the tables of the old catalog.
-    一个库的目录树。没有保存过树时，用旧目录里的表。
+    When include_meta=True, attach summary, removed_tables, and per-table local status/latest_period.
+    一个库的目录树。没有保存过树时，用旧目录里的表。include_meta=True 时附带摘要、消失表和本地状态。
     """
-    tree = next(catalog.good_trees(code), None)
     top = {"type": "database", "key": code, "name": DATABASES[code][0], "fetched_at": None, "children": []}
+    if include_meta:
+        import itertools as _it
+        trees = list((itertools_mod or _it).islice(catalog.good_trees(code), 2))
+        tree = trees[0] if trees else None
+    else:
+        trees = []
+        tree = next(catalog.good_trees(code), None)
+    draft = storage.load_catalog_draft(code) if include_meta else None
     if tree is None:
         # 还没有目录树，只有旧目录：表直接放在库下面 / only the old catalog: the tables are right under the database
-        top["children"] = [{"type": "table", "key": f"{code}:{t['id']}", "name": t["path"].split(" / ")[-1], "path": t["path"]}
-                           for t in catalog.load_tables(code) or []]
+        raw_tables = catalog.load_tables(code) or []
+        children_list = []
+        for t in raw_tables:
+            item = {"type": "table", "key": f"{code}:{t['id']}", "name": t["path"].split(" / ")[-1], "path": t["path"]}
+            if include_meta and meta_map is not None:
+                info = meta_map.get((code, t["id"]), {})
+                item.update(
+                    archived=bool(info.get("archived")),
+                    imported=bool(info.get("imported")),
+                    completeness=info.get("completeness"),
+                    latest_period=info.get("latest_period"),
+                    changes=[],
+                )
+            children_list.append(item)
+        top["children"] = children_list
+        if include_meta:
+            top["removed_tables"] = []
+            top["summary"] = {
+                "mode": "legacy" if raw_tables else "none",
+                "opened_folders": 0,
+                "closed_folders": [],
+                "empty_folders": [],
+                "failed_folders": list((draft or {}).get("failed_folders", [])),
+                "pending_folders": len((draft or {}).get("queue", [])),
+                "table_count": len(raw_tables),
+                "unique_table_count": len({t["id"] for t in raw_tables}),
+                "duplicate_tables": [],
+                "archived_count": sum(1 for x in children_list if x.get("archived")),
+                "imported_count": sum(1 for x in children_list if x.get("imported")),
+            }
         return top
+
     nodes = catalog.read_nodes(tree)
+    node_changes, removed_tables = _catalog_diff_map(code, trees) if include_meta else ({}, [])
     inside = {}
     for node_id, node in nodes.items():
         for parent, path, order in zip(node["parents"], node["paths"], node["orders"]):
@@ -78,11 +152,31 @@ def database_tree(code):
             item = {"type": node["type"], "key": f"{code}:{node_id}", "name": node["name"].strip(), "path": path}
             if node["type"] == "folder":
                 item.update(opened=node["opened"], children=children(node_id))
+                if include_meta:
+                    item["changes"] = node_changes.get(node_id, [])
+            elif include_meta and meta_map is not None:
+                info = meta_map.get((code, node_id), {})
+                item.update(
+                    archived=bool(info.get("archived")),
+                    imported=bool(info.get("imported")),
+                    completeness=info.get("completeness"),
+                    latest_period=info.get("latest_period"),
+                    changes=node_changes.get(node_id, []),
+                )
             found.append(item)
         return found
+
     # 最上层只有一个文件夹，就是库本身 / the only top folder is the database itself
     root = children("")[0]
-    return {**top, "fetched_at": tree["fetched_at"], "root": root["key"], "children": root["children"]}
+    result = {**top, "fetched_at": tree["fetched_at"], "root": root["key"], "children": root["children"]}
+    if include_meta:
+        stats = catalog.tree_summary(tree, draft)
+        table_ids = [nid for nid, n in nodes.items() if n["type"] == "table"]
+        stats["archived_count"] = sum(1 for nid in table_ids if meta_map and meta_map.get((code, nid), {}).get("archived"))
+        stats["imported_count"] = sum(1 for nid in table_ids if meta_map and meta_map.get((code, nid), {}).get("imported"))
+        result["summary"] = stats
+        result["removed_tables"] = removed_tables
+    return result
 
 
 def all_items(items):

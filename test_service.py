@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import catalog
+import config
 import index
 import lock
 import main
@@ -48,7 +49,7 @@ class FakeService(FakeCatalog):
                      "f1": [leaf("t1", "表一"), leaf("t2", "表二"), folder("f2", "分类")],
                      "f2": [leaf("t3", "表三"), leaf("t2", "表二")]}
         save_catalog([{"id": "t1", "code": "4", "path": "分省 / 表一", "root_id": "r4", "explain": None}])
-        storage.save_tree(catalog.crawl_tree("3"))
+        storage.save_tree(catalog.crawl_tree("3", categories=config.CATEGORIES))
         self.asked, self.bad, self.hold = [], set(), None
         self.request.side_effect = self.table_answer
         service.previews.clear()
@@ -182,7 +183,7 @@ class TestSubmit(FakeService):
         preview = service.make_preview({"folders": ["3:f2"]})
         self.site["f2"].append(leaf("t5", "表五"))
         self.request.side_effect = self.answer
-        storage.save_tree(catalog.crawl_tree("3"))
+        storage.save_tree(catalog.crawl_tree("3", categories=config.CATEGORIES))
         self.wrong("PREVIEW_OUTDATED", service.submit, preview["preview_id"])
         self.assertEqual(tasks.list_tasks(), [])
 
@@ -950,6 +951,18 @@ class TestServer(FakeService):
         with patch.object(service, "catalog_tree", side_effect=RuntimeError("x")), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.api("GET", "/api/catalog/tree"), (500, "INTERNAL"))
         self.assertEqual(self.asked, [])
+
+    def test_catalog_tree_enriched_metadata(self):
+        # 确认目录接口返回库级摘要与表级本地状态，不联网且不改方案 / Verify enriched metadata without network
+        self.asked.clear()
+        tree = service.catalog_tree()
+        self.assertEqual(self.asked, [])
+        db3 = next(x for x in tree if x["key"] == "3")
+        self.assertEqual(db3["summary"]["unique_table_count"], 4)
+        self.assertEqual(db3["summary"]["table_count"], 5)
+        self.assertEqual(len(db3["summary"]["duplicate_tables"]), 1)
+        self.assertEqual([c["name"] for c in db3["summary"]["closed_folders"]], ["工业"])
+        self.assertEqual(db3["summary"]["mode"], "partial")
 
     def test_other_websites_cannot_use_it(self):
         good = {"selection": {"tables": ["3:t1"]}}
