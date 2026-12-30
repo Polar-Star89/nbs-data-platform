@@ -4,9 +4,9 @@
 
 <a id="current-plan"></a>
 
-## Current Plan: Macro-Economic Data Platform (Approved, Not Started)
+## Current Plan: Macro-Economic Data Platform (Check Details Pending Review)
 
-2026-12-29. This plan is approved. Tasks N01 through N09 have not started yet; development will begin upon notice from the Project Lead. Completed Stage A deliverables are preserved as the foundation.
+The original plan was approved on 2026-12-29. The check details added on 2026-12-30 await review. N01–N08 have not started. N09 is deferred. Development awaits approval and notice from the Project Lead. Stage A remains the foundation.
 
 ### 1. Overall Design
 Fetching, cleaning, and merging all run on the Project Lead's computer. After verification, the cleaned database will later be uploaded to the cloud; staff log into the web UI to view, filter, and download CSVs, with no permission to modify data. The cloud holds only a read-only copy—if anything breaks, simply re-upload; the cloud server never accesses the NBS website.
@@ -51,9 +51,11 @@ flowchart TD
   C -->|Yes| D["Read indicator descriptions & identify actual unit per year"] --> E{"Unit clear?"}
   E -->|Yes| G["Convert to latest unit, keep raw value & formula"] --> H["Compare with existing data"]
   E -->|No| E1["Mark needs_review, put raw value in value"] --> H
-  H --> I{"Anomalous change?"}
-  I -->|No| K["Merge into local DB"]
-  I -->|Yes| I1["Keep old value, send to Pending Review"] -->|After admin decision| K
+  H --> I{"Anomalous revision or uncertain unit?"}
+  I -->|No| T{"Did staged data pass all four checks?"}
+  I -->|Yes| I1["Isolate for review and retain old values"] -->|Recheck after decision| T
+  T -->|Yes| K["Commit to local DB in a transaction"]
+  T -->|No| X["Hold update, retain old data and log reason"]
   K --> L["Local view & CSV download"]
   L --> N["Admin verifies & clicks Upload (Later)"] --> O{"File intact?"}
   O -->|No| O1["Re-upload; staff still see old data (Later)"] --> N
@@ -90,15 +92,16 @@ flowchart TD
 <a id="accuracy-check"></a>
 
 #### Collection Accuracy Checks (Required for Every Batch)
-After every collection batch, verify all four checks below; a batch is not complete until all four pass:
-- **Complete**: All expected indicators, regions, and periods are present; list anything missing and do not mark complete.
-- **Accurate DB import**: Compare every number in the JSON against `raw_value` in the database one by one—zero differences.
-- **Matches NBS website**: Randomly spot-check at least 20 numbers per batch across different tables, regions, and years against what the official NBS web page displays; stop and investigate if even one differs.
-- **Accurate conversion**: Recompute `value` from `raw_value` using the recorded formula—results must match.
+The web UI, CLI, scheduled jobs, resumes, retries, imports and migrations will run the same automated checks. All four must pass for a batch to count as complete. They verify fidelity to NBS data. The source itself may contain errors.
 
-### 3. Tasks (N01–N09, All Not Started)
+1. **Coverage (N02, N07).** Derive expected indicator, region and period combinations from the official catalog and dimension ranges for each selected whole table. Distinguish numbers (including zero), source blanks or placeholders, data unavailable from NBS, fetch gaps, processing omissions and unknowns. Record evidence. Missing required cells or unexplained gaps block acceptance even if old values exist.
+2. **Import (N02, N06).** Parse raw JSON independently of the importer. Match each source cell in both directions against staged `raw_value`, source version and location in the response, keyed by source database, table, indicator, region and period. Allow zero duplicate keys, misaligned, missing or extra cells, value discrepancies or source mismatches.
+3. **NBS pages (N07, N08).** Randomly sample at least 20 numbers per batch across available tables, regions and periods. Check all if fewer than 20. Record the page URL, filters, time, displayed value and raw value for each cell. An API recheck cannot replace the page. Mark unverifiable checks as pending and withhold approval. Stop the batch and investigate the first discrepancy.
+4. **Conversion (N03).** Use NBS indicator notes to identify historical units and applicable periods. Independently recompute each result with `Decimal` from the raw value and documented formula. Check `value`, unit and status. If evidence is insufficient or conflicting, retain the raw value and mark `needs_review` without guessing a factor.
 
-**Task Order**: Work on **N01–N08** now, focusing on local collection and data accuracy; **N09** (cloud upload and staff web UI) is deferred until collection is stable and the Project Lead gives notice to proceed.
+### 3. Tasks (N01–N08 Not Started, N09 Deferred)
+
+Prioritize **N01–N08** after review. Begin **N09** only once collection is stable and the Project Lead gives notice.
 
 #### Step 1: Organize Local Data
 
@@ -115,6 +118,7 @@ After every collection batch, verify all four checks below; a batch is not compl
 - Do: Build a new local database with one dataset per table, containing all columns specified above plus source table and fetch timestamp; store repeated text such as indicator names and units only once to keep the database size compact.
 - Don't: Do not modify the old database; do not switch to a database service that requires separate installation.
 - Acceptance criteria: Any value can be traced back to which fetch collected it and its corresponding JSON file; importing the same data twice produces no duplicates.
+- Preserve raw responses by batch with request parameters, fetch time and file checksum. Acceptance tests must locate and block a modified file or swapped cell sources.
 
 <a id="n03"></a>
 
@@ -131,13 +135,15 @@ After every collection batch, verify all four checks below; a batch is not compl
 | 2004 | 18,736.35 | 亿支 | 18,736.35 | 亿支 | None | original |
 
 - Acceptance criteria: JSON files are byte-identical before and after cleaning; the 2003 cigarette production row has `raw_value` `3,580.86` (`万箱`), `value` `17,904.30` (`亿支`), and the formula recorded; from 2004 onward, `value` equals `raw_value`; re-cleaning produces the exact same result; all `217` conflicting `亿元/元` (100 million yuan / yuan) values are marked `needs_review` without conversion.
+- Independent recalculation must cover the 2003/2004 boundary above, zero, negative numbers and decimals. Inject an incorrect factor or effective year and require detection.
 
 <a id="n04"></a>
 
 **N04 Old & New Data Merge** (Not Started, depends on N03)
-- Do: Convert units first, then compare old and new values and merge. List anomalous revisions and unit conflicts in the local web UI for the Project Lead to choose "use new" or "keep old".
+- Do: Stage first, convert units and apply the thresholds above. Isolate anomalous revisions and unit issues by cell or table. Let the Project Lead choose “use new” or “keep old” in the local web UI. Once all four checks pass, commit only approved data in a transaction per table. Roll back on failure to retain old data.
 - Don't: Do not automatically decide whether two indicator codes represent the same indicator.
 - Acceptance criteria: Tests cover all six cases—early data, addition, unchanged, revision, empty/placeholder, and anomaly; old values remain in use until a decision is made; every decision is logged; the UI separately displays "was this fetch complete?" and "are there values after merge?".
+- Test individual anomalies and rates at and above 20% changed and 10% missing (excluding early data from the missing test). Retire early values only after confirmed withdrawal. Interrupt a write and verify old values and sources remain intact and pending items stay inactive.
 
 <a id="n05"></a>
 
@@ -152,6 +158,7 @@ After every collection batch, verify all four checks below; a batch is not compl
 - Do: Regenerate the new database from JSON files; verify the extra `19` annual population tables before including them; carry over the suspicious-data list.
 - Don't: Do not directly copy the old database; do not delete the old database.
 - Acceptance criteria: Zero difference across all `82` tables and `296,194` `raw_value` entries compared to the old database; separate verification report produced for the `19` extra tables; passes all four checks in [Collection Accuracy Checks](#accuracy-check).
+- Inject duplicate keys, shifted, missing and extra cells, blanks turned into zeros and altered raw values in a test copy. Each fault must be located and block activation.
 
 #### Step 2: Select Data to Fetch
 
@@ -161,6 +168,7 @@ After every collection batch, verify all four checks below; a batch is not compl
 - Do: Read the entire official NBS catalog, removing the "10 categories only" limit; display in the official hierarchy with search, checkboxes, whether collected, and the latest period available. Checking an item fetches the whole table. Test with "Industry" (`工业`) first to estimate request count, then request Project Lead approval to read the full site.
 - Don't: No single-indicator fetching.
 - Acceptance criteria: Hierarchy matches the official site; any unread folders are listed; checked count matches actual fetched count; able to locate the table containing cigarette production (`卷烟产量`); renamed, moved, or disappeared tables are flagged; fetched batches pass all four checks in [Collection Accuracy Checks](#accuracy-check).
+- Generate a full-table cell inventory and page sampling records. Simulate a missing region or period, an unreachable page and a page mismatch. Verify rejection, pending status and a batch halt respectively.
 
 <a id="n08"></a>
 
@@ -168,6 +176,7 @@ After every collection batch, verify all four checks below; a batch is not compl
 - Do: Check selected tables online, list additions and revisions, and prompt if backfilling is needed; simplify the pre-fetch confirmation modal to keep only three items: new data, whether existing data is affected, and data quality.
 - Don't: Do not modify the database during checking.
 - Acceptance criteria: Explicitly state "None" when there is no new data; listed changes match actual fetch results.
+- Run the same test batch through each entry point and require consistent decisions. Automatically report each batch’s ID and sources, expected and actual counts, missing categories, cell differences, page samples, conversion results, pending items and reasons for applying or blocking changes. Read-only previews cannot replace acceptance.
 
 #### Step 3: Share with Staff
 
@@ -184,12 +193,15 @@ After every collection batch, verify all four checks below; a batch is not compl
 - Acceptance criteria: Staff accounts cannot delete, upload, or manage accounts even when bypassing the UI via direct requests; disabled accounts stop working immediately; CSVs open in Excel without garbled Chinese characters, with row counts and values matching the web UI plus units and status; old data remains viewable if an upload is interrupted; accessible and usable from two different locations.
 
 ### 4. Out of Scope for Now
+- Cross-checks against statistical bulletins, cross-checks against statistical yearbooks and logical consistency checks between indicators are out of scope. None is a prerequisite for development or acceptance.
 - Multi-device fetching, queuing, staff uploads, and recording collectors.
 - B05–B07, B10, and C01–C09 from the original plan (indicator dictionary, quality checks, data retrieval API, etc.), deferred until the Project Lead selects core indicators.
 - Cigarette market analysis, forecasting, and business models; mobile apps.
 
 ### 5. How Old Acceptance Counts
 Stage A conclusions are preserved as historical records, and archived official NBS raw responses remain valid. "Block on shrinking data" is replaced by N04. Affected parts are re-verified with their corresponding new tasks and do not count as passed under the new plan until re-verified.
+
+Stage A offline checks confirmed a match between 296,194 sample values across 82 tables and archived responses. The unified automation and per-batch page checks still await implementation and acceptance.
 
 ---
 
