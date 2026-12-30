@@ -4,9 +4,9 @@
 
 <a id="current-plan"></a>
 
-## Current Plan: Platform Status and Proposed Changes (Under Review)
+## Current Plan: Platform Status and Scope
 
-Reviewed on 2026-12-30. The original plan was approved on 2026-12-29. Stage A passed within its sample scope. N01 and N06 have not started. N02–N05 and N07–N08 require changes to existing features. Their additions have not started. N09 is deferred. Development awaits review approval and notice from the Project Lead.
+On 2026-12-30, the Project Lead authorized work to begin. Stage A passed within its sample scope. N01 has been assigned and has not yet passed acceptance. N02–N05 and N07–N08 require changes to existing features. Their additions have not started. N06 has not started. N09 cloud services remain deferred.
 
 ### 1. Overall Design
 
@@ -14,18 +14,59 @@ The local UI manages whole-table collection, archiving and preview. The CLI save
 
 Keep Python, SQLite and the local UI. Deferred hosting would use Lightsail, Flask, Caddy and SSH. Consider PostgreSQL only for multiple writers, collection machines or cloud servers.
 
+#### System Architecture
+
 ```mermaid
 flowchart TD
-  A["Existing six pages and CLI"] --> B["Select tables, save plans and schedule"]
-  B --> C["Revise preflight and add read-only preview N08"]
-  B --> D["Manual or scheduled collection, controls and resume"]
-  D --> E["Archive, index, completeness and raw preview"]
-  E --> F["Revise staging, cleaning, conversion and four checks"]
-  F -->|Unclear unit| G["Isolate for review and retain old value"]
-  F -->|Check failed| H["Retain old data and report"]
-  F -->|Passed| I["Apply explicit numbers and retain absent values"]
-  I --> J["Extend local viewing, CSV and recycling"]
-  J --> K["Deferred read-only cloud and staff accounts"]
+  source["National Bureau of Statistics website"]
+  subgraph localPC["Local computer"]
+    fetch["Collection module"] --> raw[("Raw JSON")]
+    raw --> clean["Cleaning and validation"]
+    clean --> db[("SQLite")]
+    db --> view["View and export"]
+    admin["Local admin interface"] --> fetch
+    admin --> view
+    admin --> issues["Issue management"]
+    issues <--> clean
+  end
+  subgraph cloud["AWS cloud server"]
+    copyDB[("Read-only SQLite copy")] --> portal["Staff portal"]
+    accounts["Accounts and permissions"] --> portal
+  end
+  source --> fetch
+  db -->|Administrator upload| copyDB
+  portal --> staff["Staff view, filter and download CSV"]
+```
+
+#### Business Workflow
+
+```mermaid
+flowchart TD
+  selectTables["Select tables"] --> start["Manual or scheduled collection"]
+  start --> visit["Visit the NBS website"]
+  visit --> save["Save raw JSON"]
+  save --> complete{"Collection complete?"}
+  complete -->|No| retry["Retry missing parts"]
+  retry --> visit
+  complete -->|Yes| clean["Clean and standardize"]
+  clean --> units{"Units clear?"}
+  units -->|No| review["Confirm units manually"]
+  review -->|Recheck| units
+  units -->|Yes| convert["Convert to common units"]
+  convert --> verify{"Accuracy checks passed?"}
+  verify -->|No| fail["Log the reason and retain previous data"]
+  verify -->|Yes| merge["Merge data"]
+  merge --> add["Insert new values"]
+  merge --> update["Apply official revisions automatically"]
+  merge --> keep["Keep historical values when absent"]
+  add --> localDB[("Local SQLite")]
+  update --> localDB
+  keep --> localDB
+  localDB --> view["View, filter and download CSV locally"]
+  localDB --> upload["Administrator confirms and uploads"]
+  upload --> cloudDB[("Cloud database")]
+  cloudDB --> login["Staff sign in"]
+  login --> exportCSV["View, filter and download CSV"]
 ```
 
 <a id="workflow"></a>
@@ -90,7 +131,7 @@ Back up first. Revise storage, conversion and merging, then extend the viewer, m
 
 <a id="n01"></a>
 
-**N01 Backup and restore** (Not started)
+**N01 Backup and restore** (Assigned, awaiting acceptance)
 
 Raw archives exist. Back up all of `data/` and restore to another folder. Match every file without changing the original.
 
