@@ -22,7 +22,7 @@ flowchart TB
     UI["Local Web UI: Overview, Catalog, Tasks, Pending Review, Data Viewer, Schedules, Settings"]
     C["Fetcher: Python + requests"] --> J[("Raw JSON Drafts (Immutable)")]
     J --> X["Cleaning & Conversion"] --> M["Merge"] --> DB[("Local SQLite")]
-    M <--> R["Pending Review"]
+    M <--> R["Review uncertain units"]
     DB --> U["Uploader: Compress, Verify, SSH (Later)"]
     UI -.Control & View.-> C
     UI -.-> R
@@ -47,14 +47,13 @@ flowchart TB
 ```mermaid
 flowchart TD
   A["Select tables to fetch"] --> B["Fetch & save JSON"] --> C{"Fetch complete?"}
-  C -->|No| B1["Continue or retry"] --> B
-  C -->|Yes| D["Read indicator descriptions & identify actual unit per year"] --> E{"Unit clear?"}
-  E -->|Yes| G["Convert to latest unit, keep raw value & formula"] --> H["Compare with existing data"]
-  E -->|No| E1["Mark needs_review, put raw value in value"] --> H
-  H --> I{"Anomalous revision or uncertain unit?"}
-  I -->|No| T{"Did staged data pass all four checks?"}
-  I -->|Yes| I1["Isolate for review and retain old values"] -->|Recheck after decision| T
-  T -->|Yes| K["Commit to local DB in a transaction"]
+  C -->|No| B1["Retain existing values and resume or retry"] --> B
+  C -->|Yes| D{"Explicit number, including zero?"}
+  D -->|No| H["Flag and retain old value unless withdrawal confirmed"] --> T{"Did staged data pass all four checks?"}
+  D -->|Yes| E{"Historical unit clear from indicator notes?"}
+  E -->|Yes| G["Convert and retain raw value and formula"] --> T
+  E -->|No| E1["Flag raw value as needs_review and retain old data"] -->|Recheck after unit review| E
+  T -->|Yes| K["Commit per table, apply latest numbers automatically and log previous values"]
   T -->|No| X["Hold update, retain old data and log reason"]
   K --> L["Local view & CSV download"]
   L --> N["Admin verifies & clicks Upload (Later)"] --> O{"File intact?"}
@@ -77,17 +76,12 @@ flowchart TD
 | Raw drafts | Downloaded NBS JSON files remain unchanged forever for verification and re-cleaning. They are only purged together when a deleted table expires |
 | Database | Each table has only one copy of cleaned data. Each row records `value` (for analysis), `unit`, `raw_value` (official NBS value), `raw_unit`, `formula`, `status` (`original` / `unit_converted` / `needs_review`), and `note` |
 | Early data | If the official NBS site does not return it this time, keep and use it as usual, noting which fetch it came from. Only deactivate data confirmed to be withdrawn by the official site |
-| Normal revisions | Automatically apply the new value and keep a modification log of the old value |
-| Anomalous revisions | Do not take effect yet; keep using the old value and wait for the Project Lead's decision |
-| Blanks, "--", text | When a value already exists in the database, keep the existing value and mark it |
+| Numeric updates | During an actual update, use the latest explicit number published by NBS for the same source database, table, indicator, region and period. After cleaning and all four checks pass, apply it automatically and log the previous value. Changes to zero, sign changes, changes by any factor and large-scale revisions require no manual approval |
+| No new number | For absent results, blanks, "--", text or fetch failures, keep the previous value and source and record the reason. Revision and missing rates never freeze a table. Completeness checks still apply |
 | Units | Automatically convert to the indicator's latest unit. For conflicting units, do not convert yet; store the official raw value in `value`, mark `needs_review`, and wait for Project Lead confirmation |
 | Scope / Caliber | Calculate only when an official formula or coefficient exists. Otherwise, leave numbers unchanged and record in `note` from which year the scope differs |
 | Deletion | Delete unwanted tables directly into the recycle bin; restorable within 30 days, automatically purged upon expiration, and can be re-fetched |
 | Permissions | One account per staff member, with view and download access only. Only the administrator (Project Lead) can delete data, upload data, and manage accounts |
-
-#### Anomaly Revision Criteria (Tunable After Launch)
-- Single value: non-zero becomes 0; sign flips (+/-); differs by roughly a factor of 10, 100, 10,000, or 100,000,000. Hold only this value; update all others as normal.
-- Whole table: more than 20% of existing values changed, or (excluding early data) more than 10% of existing values were not returned this time. Hold the entire table.
 
 <a id="accuracy-check"></a>
 
@@ -140,10 +134,10 @@ Prioritize **N01–N08** after review. Begin **N09** only once collection is sta
 <a id="n04"></a>
 
 **N04 Old & New Data Merge** (Not Started, depends on N03)
-- Do: Stage first, convert units and apply the thresholds above. Isolate anomalous revisions and unit issues by cell or table. Let the Project Lead choose “use new” or “keep old” in the local web UI. Once all four checks pass, commit only approved data in a transaction per table. Roll back on failure to retain old data.
+- Stage, clean and convert each cell. Isolate uncertain units for review and log the decision. After all four checks pass, commit per table, automatically applying the latest explicit NBS numbers and logging both old and new values and sources. Roll back on failure.
 - Don't: Do not automatically decide whether two indicator codes represent the same indicator.
-- Acceptance criteria: Tests cover all six cases—early data, addition, unchanged, revision, empty/placeholder, and anomaly; old values remain in use until a decision is made; every decision is logged; the UI separately displays "was this fetch complete?" and "are there values after merge?".
-- Test individual anomalies and rates at and above 20% changed and 10% missing (excluding early data from the missing test). Retire early values only after confirmed withdrawal. Interrupt a write and verify old values and sources remain intact and pending items stay inactive.
+- Acceptance tests cover additions, unchanged values, changes to zero, sign changes, factor changes and full-table revisions. Verified updates apply without approval and previous values remain traceable. Show fetch completeness separately from post-merge availability.
+- Test widespread omissions of early data, blanks, placeholders, failed fetches and interrupted writes. Existing values and sources must survive. Deactivate only on confirmed withdrawal. Values with unresolved units stay inactive.
 
 <a id="n05"></a>
 
@@ -175,7 +169,7 @@ Prioritize **N01–N08** after review. Begin **N09** only once collection is sta
 **N08 Check for New Data** (Not Started, depends on N04, N07)
 - Do: Check selected tables online, list additions and revisions, and prompt if backfilling is needed; simplify the pre-fetch confirmation modal to keep only three items: new data, whether existing data is affected, and data quality.
 - Don't: Do not modify the database during checking.
-- Acceptance criteria: Explicitly state "None" when there is no new data; listed changes match actual fetch results.
+- Acceptance criteria: Show “None” when nothing is new. With the same simulated NBS version, previewed changes match the actual fetch. Verify that the preview leaves the database unchanged and only a validated update writes data.
 - Run the same test batch through each entry point and require consistent decisions. Automatically report each batch’s ID and sources, expected and actual counts, missing categories, cell differences, page samples, conversion results, pending items and reasons for applying or blocking changes. Read-only previews cannot replace acceptance.
 
 #### Step 3: Share with Staff
