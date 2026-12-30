@@ -6,7 +6,7 @@
 
 ## Current Plan: Platform Status and Scope
 
-On 2026-12-30, the Project Lead authorized work to begin. Stage A passed within its sample scope. N01 has been assigned and has not yet passed acceptance. N02–N05 and N07–N08 require changes to existing features. Their additions have not started. N06 has not started. N09 cloud services remain deferred.
+As of 2026-12-30, Stage A passed within its sample scope and N01 backup and restore passed acceptance. N02 needs changes and is paused before new development begins. N03–N05 and N07–N08 require changes to existing features. Their additions have not started. N06 has not started. N09 cloud services remain deferred.
 
 ### 1. Overall Design
 
@@ -75,10 +75,12 @@ flowchart TD
 
 The ten-category snapshot lists 665 tables. Of 101 archived tables, Stage A accepted and imported 82 with 296,194 numbers. Another 19 annual population tables await import. Offline sample checks do not establish site-wide accuracy. [Inventory and tests](TASK_ACCEPTANCE_HISTORY.en.md#snapshot)
 
-Completion refers to the accepted scope. Changes require fresh acceptance. Each ID links to its historical criteria.
+Completion applies only to the accepted scope. Changes require fresh acceptance. IDs link to task details or historical evidence.
 
 | Step | Status | Existing capability | Change or retain and verify |
 |---|---|---|---|
+| [N01](#n01) Backup and restore | Complete | Full backup restored to a separate directory | All three file sets matched and all four restored databases passed checks |
+| [N02](#n02) New local database | Needs changes | SQLite import and provenance tracking exist | New development has not started. Work is paused |
 | <a id="a01"></a>[A01](TASK_ACCEPTANCE_HISTORY.en.md#a01) Runtime and CLI | Complete | Help, argument validation and installation passed | Retain. No arguments show help. Invalid arguments exit 2 without writes |
 | <a id="a09"></a>[A09](TASK_ACCEPTANCE_HISTORY.en.md#a09) Six bilingual pages | Implemented, verification pending | Six pages connected to backend and exercised in a simulated browser | Run all six in a real browser. Language changes preserve selections, drafts and tasks without resubmission |
 | <a id="a15"></a>[A15](TASK_ACCEPTANCE_HISTORY.en.md#a15) Settings | Implemented, verification pending | Storage, language, fill or refresh, pacing, retries, logging and reset implemented | Verify invalid input, restart and folder changes. Preserve old files and running tasks. Access-limit stops remain mandatory |
@@ -127,17 +129,17 @@ Report scope, sources, expected and actual counts, gap categories, differences, 
 
 ### 3. Changes and New Deliverables
 
-Back up first. Revise storage, conversion and merging, then extend the viewer, migrate, expand catalogs and add online previews. Actual N06–N08 batches must pass all four checks.
+N01 passed acceptance. Once work resumes on N02, revise storage, conversion and merging, then extend the viewer, migrate, expand catalogs and add online previews. Actual N06–N08 batches must pass all four checks.
 
 <a id="n01"></a>
 
-**N01 Backup and restore** (Assigned, awaiting acceptance)
+**N01 Backup and restore** (Complete, accepted on 2026-12-30)
 
-Raw archives exist. Back up all of `data/` and restore to another folder. Match every file without changing the original.
+The full backup was restored to a separate directory. The original, backup and restored copy each contained 930 files with identical relative paths, sizes and SHA-256 checksums. All 4 restored databases passed integrity checks with 0 foreign key violations. The original directory was unchanged. A backup on the same disk cannot protect against whole-disk failure.
 
 <a id="n02"></a>
 
-**N02 New local database** (Needs changes, depends on N01)
+**N02 New local database** (Needs changes, depends on N01. Work is paused before new development begins.)
 
 Save request parameters, timestamps and file checksums per batch. Extend SQLite imports and provenance in a separate database. Keep one cleaned dataset per table with raw values, units, formulas, status and notes. Trace to source cells, deduplicate reimports and detect tampering or swapped sources.
 
