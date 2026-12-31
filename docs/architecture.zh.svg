@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="636" viewBox="0 0 940 636" role="img" aria-labelledby="name desc">
+<title id="name">国家统计局宏观数据平台目标架构</title>
+<desc id="desc">统一网页经授权接口调用 Python 后端。采集模块保存原始 JSON，清洗模块读取原文并将校验后的数据合并到 PostgreSQL。查询服务从同一数据库读取数据。</desc>
+<defs>
+<style>
+text{font-family:Arial,"PingFang SC","Microsoft YaHei",sans-serif;fill:#172739;font-size:19px;text-anchor:middle;font-weight:600}
+.small{font-size:16px;fill:#526173;font-weight:400}
+.tag{text-anchor:start;font-size:16px;fill:#526173}
+rect{fill:#fff;stroke:#cdd6e1;stroke-width:1.4}
+.api{fill:#eff3fa;stroke:#3564bb}
+.store{fill:#eef6f5;stroke:#087d73}
+.wire,.data{fill:none;stroke:#3564bb;stroke-width:2;marker-end:url(#b)}
+.data{stroke:#087d73;marker-end:url(#g)}
+</style>
+<marker id="b" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#3564bb"/></marker>
+<marker id="g" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#087d73"/></marker>
+</defs>
+<path fill="#fff" d="M0 0h940v636H0Z"/>
+<text x="4" y="32" style="font-size:25px;text-anchor:start">国家统计局宏观数据平台</text>
+<text x="294" y="31" class="tag">目标架构</text>
+<path class="wire" d="M690 25h32"/><text x="768" y="31" class="small">调用</text>
+<path class="data" d="M814 25h32"/><text x="894" y="31" class="small">数据流</text>
+<text x="5" y="111" class="tag">展示层</text>
+<rect rx="10" x="112" y="64" width="820" height="82"/>
+<text x="522" y="96">统一 Web 界面</text>
+<text x="522" y="126" class="small">目录选表与任务管理　　　异常审核　　　数据查询与导出</text>
+<path class="wire" d="M522 146v37"/>
+<text x="5" y="221" class="tag">接口层</text>
+<rect rx="10" class="api" x="112" y="185" width="820" height="60"/>
+<text x="522" y="222">Web API　·　身份认证与权限校验</text>
+<path class="wire" d="M236 245v62"/><path class="wire" d="M522 245v62"/><path class="wire" d="M808 245v62"/>
+<text x="5" y="353" class="tag">业务层</text><text x="5" y="379" class="tag">Python</text>
+<rect rx="10" x="112" y="309" width="248" height="108"/>
+<text x="236" y="342">任务调度与采集</text>
+<text class="small" x="236" y="372">手动触发 · 定时执行</text>
+<text class="small" x="236" y="397">目录更新 · 整表采集</text>
+<rect rx="10" x="398" y="309" width="248" height="108"/>
+<text x="522" y="342">清洗与数据治理</text>
+<text class="small" x="522" y="372">单位换算 · 完整性校验</text>
+<text class="small" x="522" y="397">异常处理 · 增量合并</text>
+<rect rx="10" x="684" y="309" width="248" height="108"/>
+<text x="808" y="342">数据服务</text>
+<text class="small" x="808" y="372">条件筛选 · 明细查询</text>
+<text class="small" x="808" y="397">CSV 导出</text>
+<path class="data" d="M194 417v96"/><text class="small" x="237" y="470">归档</text>
+<path class="data" d="M315 515v-60h130v-36"/><text class="small" x="380" y="483">读取原文</text>
+<path class="data" d="M556 417v96"/><text class="small" x="601" y="470">写入</text>
+<path class="data" d="M808 515v-96"/><text class="small" x="852" y="470">读取</text>
+<text x="5" y="570" class="tag">存储层</text>
+<rect rx="10" class="store" x="112" y="515" width="248" height="101"/>
+<text x="236" y="555">原始 JSON 文件</text>
+<text x="236" y="588" class="small">保留官网原始响应</text>
+<rect rx="10" class="store" x="398" y="515" width="534" height="101"/>
+<text x="665" y="555">PostgreSQL</text>
+<text x="665" y="588" class="small">目录与任务　·　清洗后的数据　·　修订记录　·　账号权限</text>
+</svg>
