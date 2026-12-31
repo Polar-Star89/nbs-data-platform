@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="636" viewBox="0 0 940 636" role="img" aria-labelledby="name desc">
+<title id="name">NBS Macro Data Platform target architecture</title>
+<desc id="desc">The Web API authorizes calls to Python. Collection archives raw JSON. Cleaning reads the originals and merges validated data into PostgreSQL. Data services query the same database.</desc>
+<defs>
+<style>
+text{font-family:Arial,"PingFang SC","Microsoft YaHei",sans-serif;fill:#172739;font-size:17px;text-anchor:middle;font-weight:600}
+.small{font-size:16px;fill:#526173;font-weight:400}
+.tag{text-anchor:start;font-size:16px;fill:#526173}
+rect{fill:#fff;stroke:#cdd6e1;stroke-width:1.4}
+.api{fill:#eff3fa;stroke:#3564bb}
+.store{fill:#eef6f5;stroke:#087d73}
+.wire,.data{fill:none;stroke:#3564bb;stroke-width:2;marker-end:url(#b)}
+.data{stroke:#087d73;marker-end:url(#g)}
+</style>
+<marker id="b" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#3564bb"/></marker>
+<marker id="g" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#087d73"/></marker>
+</defs>
+<path fill="#fff" d="M0 0h940v636H0Z"/>
+<text x="4" y="32" style="font-size:25px;text-anchor:start">NBS Macro Data Platform</text>
+<text x="350" y="31" class="tag">Target architecture</text>
+<path class="wire" d="M690 25h32"/><text x="768" y="31" class="small">Calls</text>
+<path class="data" d="M814 25h32"/><text x="894" y="31" class="small">Data flow</text>
+<text x="5" style="font-size:15px" y="111" class="tag">Presentation</text>
+<rect rx="10" x="112" y="64" width="820" height="82"/>
+<text x="522" y="96">Unified Web interface</text>
+<text x="522" y="126" class="small">Table selection and tasks　 ·　 Issue review　 ·　 Queries and exports</text>
+<path class="wire" d="M522 146v37"/>
+<text x="5" y="221" class="tag">Interface</text>
+<rect rx="10" class="api" x="112" y="185" width="820" height="60"/>
+<text x="522" y="222">Web API · Authentication and authorization</text>
+<path class="wire" d="M236 245v62"/><path class="wire" d="M522 245v62"/><path class="wire" d="M808 245v62"/>
+<text x="5" y="353" class="tag">Business</text><text x="5" y="379" class="tag">Python</text>
+<rect rx="10" x="112" y="309" width="248" height="108"/>
+<text x="236" y="342">Scheduling and collection</text>
+<text class="small" x="236" y="372">Manual or scheduled runs</text>
+<text class="small" x="236" y="397">Catalog updates · Full tables</text>
+<rect rx="10" x="398" y="309" width="248" height="108"/>
+<text x="522" y="342">Cleaning and governance</text>
+<text class="small" style="font-size:15px" x="522" y="372">Unit conversion · Completeness</text>
+<text class="small" style="font-size:15px" x="522" y="397">Issue review · Incremental merge</text>
+<rect rx="10" x="684" y="309" width="248" height="108"/>
+<text x="808" y="342">Data services</text>
+<text class="small" x="808" y="372">Filters · Detailed queries</text>
+<text class="small" x="808" y="397">CSV export</text>
+<path class="data" d="M194 417v96"/><text class="small" x="237" y="470">Archive</text>
+<path class="data" d="M315 515v-60h130v-36"/><text class="small" x="380" y="483">Read original</text>
+<path class="data" d="M556 417v96"/><text class="small" x="601" y="470">Write</text>
+<path class="data" d="M808 515v-96"/><text class="small" x="852" y="470">Read</text>
+<text x="5" y="570" class="tag">Storage</text>
+<rect rx="10" class="store" x="112" y="515" width="248" height="101"/>
+<text x="236" y="555">Raw JSON files</text>
+<text x="236" y="588" class="small">Original NBS responses</text>
+<rect rx="10" class="store" x="398" y="515" width="534" height="101"/>
+<text x="665" y="555">PostgreSQL</text>
+<text x="665" y="588" class="small">Catalog and tasks · Cleaned data · Revisions · Accounts and access</text>
+</svg>

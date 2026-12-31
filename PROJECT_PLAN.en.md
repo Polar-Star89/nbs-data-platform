@@ -6,41 +6,29 @@
 
 ## 1. Overall Design
 
-As of 2026-12-30, Stage A passed within its sample scope and N01 backup and restore passed acceptance. N02 needs changes and is paused before new development begins. N03–N05 and N07–N08 require changes to existing features. Their additions have not started. N06 has not started. N09 cloud services remain deferred.
+### Current implementation and acceptance scope
 
-The local UI manages whole-table collection, archiving and preview. The CLI saves by default and cleans and imports with `--import`. The redesign will verify, convert and merge locally. Only a verified read-only copy will later be uploaded. The cloud will not contact NBS.
+The local bilingual UI supports table selection, manual and scheduled collection, resuming tasks and previewing source data. Each fetch covers all available periods, regions and indicators. Preview filters affect only the display.
 
-Keep Python, SQLite and the local UI. Deferred hosting would use Lightsail, Flask, Caddy and SSH. Consider PostgreSQL only for multiple writers, collection machines or cloud servers.
+The current release archives raw JSON under `data/archive/` and uses SQLite for tasks, indexes and imported data. The CLI archives by default. Add `--import` to clean and import.
 
-### System Architecture
+As of 2026-12-30, Stage A passed for samples only and N01 passed backup and restore checks. N07 verification takes priority. New work on N02 is paused. N03–N05 and N08 need changes, N06 has yet to start and N09 is deferred.
 
-```mermaid
-flowchart TD
-  source["National Bureau of Statistics website"]
-  subgraph localPC["Local computer"]
-    fetch["Collection module"] --> raw[("Raw JSON")]
-    raw --> clean["Cleaning and validation"]
-    clean --> db[("SQLite")]
-    db --> view["View and export"]
-    admin["Local admin interface"] --> fetch
-    admin --> view
-    admin --> issues["Issue management"]
-    issues <--> clean
-  end
-  subgraph cloud["AWS cloud server"]
-    copyDB[("Read-only SQLite copy")] --> portal["Staff portal"]
-    accounts["Accounts and permissions"] --> portal
-  end
-  source --> fetch
-  db -->|Administrator upload| copyDB
-  portal --> staff["Staff view, filter and download CSV"]
-```
+### Target architecture with four layers
 
-### Business Workflow
+Develop and verify the system locally first. The same system will then run in the cloud, collect directly from NBS and serve authorized queries and CSV exports through the same Web interface. PostgreSQL will handle all runtime database storage. Raw JSON files stay in a separate archive.
+
+![Four-layer target architecture. Blue arrows show calls and green arrows show data flow.](docs/architecture.en.svg)
+
+Blue arrows show calls and green arrows show data flow. The Web API authenticates users and checks permissions for each action in the unified UI. Python handles scheduling and collection, cleaning and governance, and data services. After migration, SQLite serves only as a historical reference. The design requires no administrator uploads, read-only cloud replica or second UI.
+
+### Target workflow
 
 ```mermaid
 flowchart TD
-  selectTables["Select tables"] --> start["Manual or scheduled collection"]
+  web["Unified Web UI"] --> api["Web API authentication and authorization"]
+  api --> selectTables["Select tables and save plans"]
+  selectTables --> start["Manual or scheduled collection"]
   start --> visit["Visit the NBS website"]
   visit --> save["Save raw JSON"]
   save --> complete{"Collection complete?"}
@@ -48,23 +36,23 @@ flowchart TD
   retry --> visit
   complete -->|Yes| clean["Clean and standardize"]
   clean --> units{"Units clear?"}
-  units -->|No| review["Confirm units manually"]
+  units -->|No| review["Authorized issue review and unit evidence"]
   review -->|Recheck| units
   units -->|Yes| convert["Convert to common units"]
-  convert --> verify{"Accuracy checks passed?"}
+  convert --> verify{"All four accuracy checks passed?"}
   verify -->|No| fail["Log the reason and retain previous data"]
   verify -->|Yes| merge["Merge data"]
   merge --> add["Insert new values"]
   merge --> update["Apply official revisions automatically"]
   merge --> keep["Keep historical values when absent"]
-  add --> localDB[("Local SQLite")]
-  update --> localDB
-  keep --> localDB
-  localDB --> view["View, filter and download CSV locally"]
-  localDB --> upload["Administrator confirms and uploads"]
-  upload --> cloudDB[("Cloud database")]
-  cloudDB --> login["Staff sign in"]
-  login --> exportCSV["View, filter and download CSV"]
+  add --> db[("PostgreSQL")]
+  update --> db
+  keep --> db
+  fail --> issues["Review issues and record actions"]
+  api -->|Review permission| issues
+  api -->|Query permission| query["Data services"]
+  db -->|Read| query
+  query --> view["Filter, view details and export CSV with permission"]
 ```
 
 <a id="workflow"></a>
@@ -101,7 +89,7 @@ Solidify local backups, runtime environment, task controls, shared APIs, and set
 
 #### ② Mapped Workflow Nodes
 
-Foundation layer inside `localPC` in the architecture diagram (local admin interface, task queue and logs, settings, shared backend API, and data directory baseline supporting fetch, clean, view, and issue management).
+The Web UI and API use shared Python task controls. N01 acceptance covers legacy files only. Before N02 cutover, back up and restore PostgreSQL and the JSON archive together. Retest task resumption, logs, indexes and source links.
 
 #### ③ Feature Table
 
@@ -127,17 +115,17 @@ Foundation layer inside `localPC` in the architecture diagram (local admin inter
 
 #### ① Phase Goal
 
-Remove the static ten-category whitelist and enable full-site catalog discovery, hierarchical display, table selection, online read-only update checks, whole-table fetching, raw archiving, and completeness checks. **The catalog must cover the full site in this phase; table data uses small samples only for verification (full-site data collection runs in Phase 4).**
+Verify full-site catalog discovery, hierarchical display, table selection, online read-only update checks, whole-table fetching, raw archiving, and completeness checks. **The catalog must cover the full site in this phase; table data uses small samples only for verification (full-site data collection runs in Phase 4).**
 
 #### ② Mapped Workflow Nodes
 
-Business workflow: `Select tables → Manual or scheduled collection → Visit the NBS website → Save raw JSON → Collection complete? → Retry missing parts` (architecture: `source → fetch → raw`).
+Business workflow: `Select tables → Manual or scheduled collection → Visit the NBS website → Save raw JSON → Collection complete? → Retry missing parts`.
 
 #### ③ Feature Table
 
 | ID | Status | Existing Capability | Changes / Work Required | Acceptance Criteria |
 |---|---|---|---|---|
-| <a id="n07"></a>N07 Full-site catalog (revising <a id="a02"></a>[A02](TASK_ACCEPTANCE_HISTORY.en.md#a02), <a id="a10"></a>[A10](TASK_ACCEPTANCE_HISTORY.en.md#a10)) | Needs changes | **A02**: preserves hierarchy, IDs, and versions, limited to ten categories by the static `CATEGORIES` whitelist. **A10**: tree search, select all, invert, clear, deduplicate, and plan CRUD implemented | **Decision made: remove the static `CATEGORIES` whitelist**, auto-read all official categories with resumable catalog fetching; display full hierarchy in UI with coverage status, latest periods, unread folders, and catalog change notices; **do not auto-expand saved plans**. Estimate requests with Industry first and obtain approval before reading the full site | Locate cigarette and related tables; parent paths, deduplication, unread folders, and change notices are accurate; selections match actual whole-table lists; preview filters never shrink fetch scope; plans persist after restart and deleting a plan keeps data; small-sample test passes |
+| <a id="n07"></a>N07 Full-site catalog (revising <a id="a02"></a>[A02](TASK_ACCEPTANCE_HISTORY.en.md#a02), <a id="a10"></a>[A10](TASK_ACCEPTANCE_HISTORY.en.md#a10)) | Needs changes | Automatic discovery (default `CATALOG_CATEGORIES = None`), resumable batches (`--resume`) and stale catalog warnings have landed. Tree search, select all, invert, clear, deduplication and saved plans exist | Estimate requests with Industry first. Obtain approval before site-wide verification. Check hierarchy, coverage, latest periods, unread folders and change notices. Never auto-expand saved plans | Locate cigarette and related tables; parent paths, deduplication, unread folders, and change notices are accurate; selections match actual whole-table lists; preview filters never shrink fetch scope; plans persist after restart and deleting a plan keeps data; small-sample test passes |
 | <a id="a03"></a>[A03](TASK_ACCEPTANCE_HISTORY.en.md#a03) Whole tables | Complete | Six-database samples covered available indicators, regions, and periods with save-only support | Retain (note: 401/403/429 access-limit stops have only been simulated; verify if encountered live) | Fetch selected whole tables only, respect pacing and retry limits, stop on access limits, and preserve raw archives on import failure |
 | <a id="a04"></a>[A04](TASK_ACCEPTANCE_HISTORY.en.md#a04) Raw archive | Needs changes | Responses, request parameters, timestamps, versions, response digests, and rebuildable index exist | Add checksum for the version file itself and per-cell source locations (coordinated with `N02`) | File tampering or swapped sources are detected; offline index rebuild still traces back to source cells |
 | <a id="a05"></a>[A05](TASK_ACCEPTANCE_HISTORY.en.md#a05) Completeness | Needs changes | Batch, corruption, dimension gap, and unknown checks exist | Add expected-cell inventory and gap classification (coordinated with `N02` and `N07`) | Missing regions or periods are pinpointed and rejected; old values never mask current missing cells |
@@ -147,7 +135,7 @@ Business workflow: `Select tables → Manual or scheduled collection → Visit t
 
 #### ④ Phase Exit Criteria
 
-- Static `CATEGORIES` whitelist is removed; full-site catalog reads cleanly with resume support, full hierarchical display, and no auto-expansion of saved plans.
+- Default discovery covers all categories and the full-site catalog reads cleanly with resume support, full hierarchical display, and no auto-expansion of saved plans.
 - Small-sample whole-table collection passes version-file checksums, cell locations, and completeness verification.
 - `N08` performs read-only checks without writes and stops/flags simulated faults; `A16` completes at least one real wall-clock run.
 
@@ -157,20 +145,22 @@ Business workflow: `Select tables → Manual or scheduled collection → Visit t
 
 #### ① Phase Goal
 
-Build a single cleaned-data SQLite database, implement traceable period-based unit conversion per official notes, replace whole-table shrinkage blocking with cell-level merging and revision logs, wire all four automated accuracy checks into every entry point, and migrate/verify the 82 historical sample tables plus 19 annual population tables.
+Build one cleaned dataset per source table in PostgreSQL, implement traceable period-based unit conversion per official notes, replace whole-table shrinkage blocking with cell-level merging and revision logs, wire all four automated accuracy checks into every entry point, and migrate/verify the 82 historical sample tables plus 19 annual population tables.
 
 #### ② Mapped Workflow Nodes
 
-Business workflow: `Clean and standardize → Units clear? → Confirm units manually → Convert to common units → Accuracy checks passed? → Log the reason and retain previous data / Merge data (insert, auto-apply official revisions, keep historical on absence) → Local SQLite` (architecture: `raw → clean → db` and `issues <-> clean`).
+Read archived JSON and review ambiguous units with supporting evidence. After conversion, merge into PostgreSQL only when all four checks pass. Otherwise record the cause, retain previous data and flag the issue for review.
 
 #### ③ Feature Table
 
 | ID | Status | Existing Capability | Changes / Work Required | Acceptance Criteria |
 |---|---|---|---|---|
-| <a id="n02"></a>N02 New local database (revising <a id="b09"></a>[B09](TASK_ACCEPTANCE_HISTORY.en.md#b09)) | Needs changes | SQLite import, provenance tracking, and `T06` baseline exist; **new development has not started and is currently paused** | Record request parameters, timestamps, and file checksums per batch; build a separate DB with one cleaned dataset per table containing `value`, `unit`, `raw_value`, `raw_unit`, `formula`, `status`, `note`, and source cell locations (retest `B01`–`B03` baseline in new DB) | Reimports produce no duplicates; file tampering or swapped sources are detected; bidirectional traceability to raw cells |
+| <a id="n02"></a>N02 Unified PostgreSQL storage (revising <a id="b09"></a>[B09](TASK_ACCEPTANCE_HISTORY.en.md#b09)) | Needs changes | SQLite import, provenance tracking, and `T06` baseline exist; **new development has not started and is currently paused** | Record request parameters, timestamps, and file checksums per batch; stage and verify in PostgreSQL with one cleaned dataset per table containing `value`, `unit`, `raw_value`, `raw_unit`, `formula`, `status`, `note`, and source cell locations (retest `B01`–`B03` baseline in new DB) | All entry points work with legacy databases disabled. Reimports produce no duplicates; file tampering or swapped sources are detected; bidirectional traceability to raw cells |
 | <a id="n03"></a>N03 Historical unit conversion (revising <a id="b01"></a>[B01](TASK_ACCEPTANCE_HISTORY.en.md#b01), <a id="b02"></a>[B02](TASK_ACCEPTANCE_HISTORY.en.md#b02), <a id="b03"></a>[B03](TASK_ACCEPTANCE_HISTORY.en.md#b03), <a id="b04"></a>[B04](TASK_ACCEPTANCE_HISTORY.en.md#b04), <a id="b08"></a>[B08](TASK_ACCEPTANCE_HISTORY.en.md#b08)) | Needs changes | `B01` (periods, T03), `B02` (regions, T04), and `B03` (values, T05) passed earlier baseline and need retesting in new DB; `B04`/`B08` have basic unit detection | Convert by period per official notes: do not convert index bases or automatically convert weight to volume. Pilot Industrial Product Output first: **cigarettes 2003 `3,580.86` 万箱 × `5` = `17,904.30` 亿支; keep original from 2004 onward**. Flag all 217 unit conflicts as `needs_review` | Test zero, negatives, decimals, wrong factors, and effective years; repeat runs agree; independent `Decimal` recalculation shows zero diff; never guess undocumented factors |
 | <a id="n04"></a>N04 Cell-level merge (revising <a id="a06"></a>[A06](TASK_ACCEPTANCE_HISTORY.en.md#a06)) | Needs changes | `A06` reuses verified batches, refetches damaged batches in unfinished versions, and preserves old data on failure; **existing shrinkage guard is still active** | Replace shrinkage guard with staged per-table transactional commit: insert new values, auto-apply official revisions that pass all four checks with old/new value and source logs, and retain previous values on absence; never merge distinct IDs automatically | Test additions, unchanged values, large-scale revisions, absences, and interrupted writes; roll back on failure; resumed and uninterrupted runs match; UI separates batch completeness from merged coverage |
 | <a id="n06"></a>N06 Migration and verification | Not started | 82 tables with 296,194 values accepted in old DB; 19 annual population tables await import | Rebuild new DB from raw JSON while preserving old DB and flagged list; migrate 82 tables and verify/include 19 separately; inject shifted, duplicate, missing, extra, blank-to-zero, and altered cells | Zero diff across all 296,194 raw values in 82 tables; all 19 tables verified before inclusion; all 6 injected fault classes are pinpointed and blocked |
+
+**N02 migration scope.** [tasks.py](tasks.py), [index.py](index.py) and [database.py](database.py) currently use `tasks.db`, `index.db` and `nbs_v2.db` respectively. PostgreSQL will store the catalog, indexes, tasks and logs, plans and schedules, staged and cleaned data, provenance and revisions, issue reviews, accounts and permissions. N06 rebuilds data from JSON and uses legacy SQLite only for migration comparisons.
 
 #### ④ Phase Exit Criteria
 
@@ -198,17 +188,17 @@ The web UI, CLI, scheduled jobs, resumes, retries, imports, and migrations run t
 
 #### ① Phase Goal
 
-Provide multi-dimensional querying over the cleaned SQLite DB, Chinese-readable CSV exports matching the UI, separated overview metrics, batch reports with four-check evidence, unified issue/pending-review management, and a 30-day recycle bin.
+Provide multi-dimensional querying over the cleaned PostgreSQL DB, Chinese-readable CSV exports matching the UI, separated overview metrics, batch reports with four-check evidence, unified issue/pending-review management, and a 30-day recycle bin.
 
 #### ② Mapped Workflow Nodes
 
-Business workflow: `Local SQLite → View, filter and download CSV locally` (architecture: `db → view`, `admin → view`, `admin → issues`).
+The unified UI calls data services through the Web API with permission checks. Services read PostgreSQL and return details or CSV. Reviewers resolve issues and record evidence in the same UI.
 
 #### ③ Feature Table
 
 | ID | Status | Existing Capability | Changes / Work Required | Acceptance Criteria |
 |---|---|---|---|---|
-| <a id="n05"></a>N05 Data viewer & export (revising <a id="a14"></a>[A14](TASK_ACCEPTANCE_HISTORY.en.md#a14)) | Needs changes | `A14` restores versioned headers, raw values, units, notes, and sources with local filters and paging | Extend to cleaned DB: filter by table, indicator, region, and period, and export CSV; clearing filters restores full table without fetching or shrinking scope | CSV preserves readable Chinese text; row counts, values, units, and status match the web UI exactly |
+| <a id="n05"></a>N05 Data viewer & export (revising <a id="a14"></a>[A14](TASK_ACCEPTANCE_HISTORY.en.md#a14)) | Needs changes | `A14` restores versioned headers, raw values, units, notes, and sources with local filters and paging | Query cleaned PostgreSQL data through data services: filter by table, indicator, region, and period, and export CSV; clearing filters restores full table without contacting NBS or shrinking scope | CSV preserves readable Chinese text; row counts, values, units, and status match the web UI exactly |
 | <a id="a13"></a>[A13](TASK_ACCEPTANCE_HISTORY.en.md#a13) Overview | Needs changes | Index-based deduplicated coverage, exceptions, and task links | Separate archived, imported, and quality-passed counts; verify denominators and last success times; distinguish empty state from zero | Counts match underlying index/new DB, denominators are explicit, and empty never renders as 0 |
 | <a id="a17"></a>[A17](TASK_ACCEPTANCE_HISTORY.en.md#a17) Batch reports | Needs changes | 8, 30, and 82 tables accepted with version, request, and diff reports (failed-table retries simulated only) | Add evidence for all four accuracy checks with `N06` and `N08`; run live test of failed-table retry | Reconcile selected tables, estimated requests, and four-check evidence; stale reports cannot replace current batch |
 | Issue & pending-review management | Not started | Only scattered logs and flagged lists exist; no unified UI yet | Centralize unit conflicts (e.g., 217 items), missing cells, and page-verification anomalies with resolution notes and review status | Filterable by issue type and traceable to table/cell; audit trail preserved without altering raw drafts |
@@ -216,7 +206,7 @@ Business workflow: `Local SQLite → View, filter and download CSV locally` (arc
 
 #### ④ Phase Exit Criteria
 
-- Multi-dimensional viewing and Chinese-readable CSV export match the UI without network access or scope shrinkage.
+- Multi-dimensional viewing and Chinese-readable CSV export match the UI without contacting NBS or narrowing collection scope.
 - Overview separates archived, imported, and quality-passed counts; batch reports contain complete four-check evidence and live failed-table retry passes.
 - Issue management is usable; recycle bin passes the full test-data lifecycle (`delete → restore → expire & purge raw drafts → recollect`).
 
@@ -226,18 +216,18 @@ Business workflow: `Local SQLite → View, filter and download CSV locally` (arc
 
 #### ① Phase Goal
 
-Execute formal full-site data collection only after Phases 1–3 pass acceptance; later launch the read-only cloud portal and governance extensions once collection is stable, budget is approved, and authorization is granted.
+Start full-site collection only after Phases 1–3 pass. For N09, deploy the locally verified system to the cloud once collection is stable, costs are approved, regional connectivity is confirmed and the go-ahead is given.
 
 #### ② Mapped Workflow Nodes
 
-Business workflow: `Local SQLite → Administrator confirms and uploads → Cloud database → Staff sign in → View, filter and download CSV` (architecture: `db -->|Administrator upload| copyDB → portal → staff`, `accounts → portal`).
+Python in the cloud collects directly from NBS, archives responses and merges validated data into PostgreSQL. The unified UI reuses N05 queries and CSV exports.
 
 #### ③ Feature Table
 
 | ID | Status | Existing Capability | Changes / Work Required | Acceptance Criteria |
 |---|---|---|---|---|
 | Formal full-site data collection | Not started | 665-table ten-category snapshot, 101 archived (82 imported, 19 awaiting import); Phase 1 uses small samples for table data | **Start only after Phases 1–3 all pass acceptance**; run full-site collection and import using the approved full catalog and all four automated accuracy checks | Full batch completes and passes all four checks with complete batch report; exceptions tracked separately |
-| <a id="n09"></a>N09 Read-only cloud service | Deferred | Local admin UI only; cloud stack planned as Lightsail / Flask / Caddy / SSH with no NBS access from cloud | Start after stable collection, cost approval, regional connectivity, and notice: admin-only deletion, upload, and account management; full-copy upload verified before swap (retain old on failure); separate account DB; bilingual staff query/CSV with update timestamp | Two-location access verified; disabled accounts lose access immediately; direct write requests denied; failed upload keeps old copy |
+| <a id="n09"></a>N09 Deploy the same system in the cloud | Deferred | [server.py](server.py) listens locally only. Cloud account authorization is pending | Run manual and scheduled collection, archiving, review and import in the cloud. The Web API authenticates and authorizes each request. Only administrators can manage accounts and delete data. Staff can only query, see update times and download CSV in the bilingual UI | Test collection through export from both locations. Revocation takes effect immediately. Direct requests cannot bypass collection, review, edit or delete restrictions. Preserve prior data on failure and verify database and archive recovery |
 | <a id="governance"></a><a id="b05"></a>[B05](TASK_ACCEPTANCE_HISTORY.en.md#b05) Indicator dictionary | Deferred | Not started | Build after core indicators are selected | Trace definitions and source by ID |
 | <a id="b06"></a>[B06](TASK_ACCEPTANCE_HISTORY.en.md#b06) Classification | Deferred | Not started | Build after core indicators are selected | No cycles or orphans; list unclassified items |
 | <a id="b07"></a>[B07](TASK_ACCEPTANCE_HISTORY.en.md#b07) Cross-table mapping | Deferred | Not started | Build after core indicators are selected | Keep distinct IDs separate and record comparability |
@@ -255,7 +245,7 @@ Business workflow: `Local SQLite → Administrator confirms and uploads → Clou
 #### ④ Phase Exit Criteria
 
 - Formal full-site data collection completes and passes all four accuracy checks and batch report verification.
-- If `N09` starts: two-location access, role isolation (read-only staff, immediate revocation, direct writes blocked), and failed-upload rollback all pass.
+- If `N09` starts, verify direct cloud collection, issue review, retention on failure, authorized access from both locations, account revocation, blocked unauthorized actions and UI/CSV parity.
 - `B05`–`B07`, `B10`, and `C01`–`C09` are scoped and accepted separately once core indicators are selected.
 
 <a id="rules"></a>
@@ -277,7 +267,7 @@ Business workflow: `Local SQLite → Administrator confirms and uploads → Clou
 ### Out of Scope for Now
 
 - Cross-checks against statistical bulletins, cross-checks against statistical yearbooks and logical consistency checks between indicators are out of scope. None is a prerequisite for development or acceptance.
-- Collection and queuing across devices, staff uploads, and recording collectors.
+- Collection and queuing across devices and recording collectors.
 - B05–B07, B10, and C01–C09 from the original plan (indicator dictionary, quality checks, data retrieval API, etc.), deferred until the Project Lead selects core indicators.
 - Cigarette market analysis, forecasting, and business models; mobile apps.
 
